@@ -184,3 +184,25 @@ fun RamLimitSlider(label: String, limitMb: Long, maxMb: Long, autoMb: Long, onCh
         )
     }
 }
+
+/** "Context 2.3K / 4.1K" with a thin bar that turns amber past 75% and red past 90%. */
+@Composable
+fun ContextMeter(used: Int, limit: Int?, modifier: Modifier = Modifier) {
+    fun k(n: Int) = if (n >= 1000) "%.1fK".format(java.util.Locale.US, n / 1000.0) else "$n"
+    val frac = if (limit == null || limit <= 0) 0f else (used.toFloat() / limit).coerceIn(0f, 1f)
+    val color = when {
+        frac > 0.9f -> MaterialTheme.colorScheme.error
+        frac > 0.75f -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Column(modifier) {
+        Text(
+            "Context " + k(used) + (limit?.let { " / ${k(it)} · ${(frac * 100).toInt()}%" } ?: " tokens"),
+            style = MaterialTheme.typography.labelSmall, color = if (frac > 0.75f) color else Color(0xFF9AA3C7),
+        )
+        if (limit != null) androidx.compose.material3.LinearProgressIndicator(
+            progress = { frac }, color = color, trackColor = Color(0xFF2A2F55),
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        )
+    }
+}

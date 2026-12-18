@@ -10,7 +10,7 @@ import java.net.URL
 
 data class ChatMessage(val role: String, val content: String)
 
-data class ChatStats(val tokens: Int, val tokensPerSecond: Double, val promptTokensPerSecond: Double)
+data class ChatStats(val tokens: Int, val tokensPerSecond: Double, val promptTokensPerSecond: Double, val contextUsed: Int = 0)
 
 /** Streams /v1/chat/completions from the local llama-server (OpenAI SSE format). */
 class ChatClient(private val baseUrl: String, private val apiKey: String) {
@@ -46,7 +46,8 @@ class ChatClient(private val baseUrl: String, private val apiKey: String) {
                         d.optString("content").takeIf { it.isNotEmpty() && it != "null" }?.let { onDelta(false, it) }
                     }
                     json.optJSONObject("timings")?.let { t ->
-                        stats = ChatStats(t.optInt("predicted_n"), t.optDouble("predicted_per_second"), t.optDouble("prompt_per_second"))
+                        stats = ChatStats(t.optInt("predicted_n"), t.optDouble("predicted_per_second"), t.optDouble("prompt_per_second"),
+                            t.optInt("cache_n") + t.optInt("prompt_n") + t.optInt("predicted_n"))
                     }
                 }
             }

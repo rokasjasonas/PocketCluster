@@ -39,6 +39,7 @@ fun ChatScreen(cluster: Cluster, chat: ChatSession) {
     val ready = state is Cluster.ServerState.Ready
     val bubbles by chat.bubbles.collectAsStateWithLifecycle()
     val busy by chat.busy.collectAsStateWithLifecycle()
+    val contextUsed by chat.contextUsed.collectAsStateWithLifecycle()
     var input by rememberSaveable { mutableStateOf("") }
     var showThinking by rememberSaveable { mutableStateOf(false) }
     val list = rememberLazyListState()
@@ -63,6 +64,7 @@ fun ChatScreen(cluster: Cluster, chat: ChatSession) {
             TextButton(onClick = { showThinking = !showThinking }) { Text(if (showThinking) "Hide thinking" else "Show thinking") }
             TextButton(onClick = { chat.clear() }, enabled = !busy) { Text("Clear") }
         }
+        if (ready && contextUsed > 0) ContextMeter(contextUsed, cluster.contextSize, Modifier.fillMaxWidth().padding(bottom = 6.dp))
         LazyColumn(
             state = list, modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),

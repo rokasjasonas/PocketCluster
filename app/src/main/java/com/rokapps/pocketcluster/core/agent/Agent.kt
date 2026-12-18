@@ -47,6 +47,14 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
     private val _approval = MutableStateFlow<Approval?>(null)
     val approval: StateFlow<Approval?> = _approval.asStateFlow()
 
+    /** Context window use of the last request; limit is null when the server doesn't report it. */
+    data class ContextUse(val used: Int = 0, val limit: Int? = null) {
+        val fraction: Float get() = if (limit == null || limit <= 0) 0f else (used.toFloat() / limit).coerceIn(0f, 1f)
+    }
+
+    private val _context = MutableStateFlow(ContextUse())
+    val context: StateFlow<ContextUse> = _context.asStateFlow()
+
     private var history = JSONArray()
     private var job: Job? = null
     private var nextId = 0
@@ -65,6 +73,14 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
     var endpointModel: String
         get() = prefs.getString("endpointModel", "")!!
         set(v) = prefs.edit().putString("endpointModel", v.trim()).apply()
+
+    /**
+     * Qwen3-style thinking. Off by default: on a phone it costs minutes per step (thousands of
+     * tokens at 5–20 tok/s) and eats the context window. Sent as chat_template_kwargs.enable_thinking.
+     */
+    var thinking: Boolean
+        get() = prefs.getBoolean("thinking", false)
+        set(v) = prefs.edit().putBoolean("thinking", v).apply()
 
     /** web_search / web_fetch tools. */
     var webEnabled: Boolean
@@ -132,6 +148,7 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
         if (_running.value) return
         history = JSONArray()
         _events.value = emptyList()
+        _context.update { it.copy(used = 0) }
     }
 
     private suspend fun loop() {
@@ -144,17 +161,34 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
             check(cluster.serverState.value is Cluster.ServerState.Ready) { "Start the AI server on the Server tab, or set a remote endpoint." }
             Triple("http://127.0.0.1:${cluster.serverPort}", cluster.apiKey, "")
         } else Triple(endpoint, endpointKey, endpointModel)
-        val client = AgentClient(url, key, model)
+        val client = AgentClient(url, key, model, thinking)
+        val limit = client.contextSize() ?: if (usesLocalServer) cluster.contextSize else null
+        _context.update { it.copy(limit = limit) }
+        var nudges = 0
+        var toolCallsThisTask = 0
+        var lastToolFailed = false
 
         repeat(MAX_STEPS) {
+            // Make room before the window overflows: old tool output is the bulk and the least useful.
+            if (limit != null && _context.value.used > limit * COMPACT_AT) compact()
             val msgId = id()
             add(Event.Assistant(msgId, ""))
-            val turn = client.complete(history, tools.openAiTools()) { thinking, delta ->
-                edit(msgId) { e -> (e as Event.Assistant).let { if (thinking) it.copy(thinking = it.thinking + delta) else it.copy(text = it.text + delta) } }
+            val turn = try {
+                client.complete(history, tools.openAiTools()) { thinking, delta ->
+                    edit(msgId) { e -> (e as Event.Assistant).let { if (thinking) it.copy(thinking = it.thinking + delta) else it.copy(text = it.text + delta) } }
+                }
+            } catch (e: ContextFullException) {
+                remove(msgId)
+                _context.update { it.copy(used = e.promptTokens, limit = e.contextSize.takeIf { n -> n > 0 } ?: it.limit) }
+                if (compact()) return@repeat // trimmed something: try again
+                add(Event.Info(id(), "Context full: the conversation needs ${e.promptTokens} tokens but the server holds " +
+                    "${e.contextSize}. Tap New session, or raise the context size on the Server tab (16K+ for agent work).", error = true))
+                return
             }
+            if (turn.contextUsed > 0) _context.update { it.copy(used = turn.contextUsed) }
             val meta = buildString {
                 if (turn.tokensPerSecond > 0) append("%.1f tok/s".format(turn.tokensPerSecond))
-                if (turn.finishReason == "length") append(" · cut off (context or max tokens)")
+                if (turn.contextUsed > 0) append(" · context ${tokens(turn.contextUsed)}" + (limit?.let { " / ${tokens(it)}" } ?: ""))
             }
             edit(msgId) { (it as Event.Assistant).copy(text = turn.content, meta = meta) }
             if (turn.content.isBlank() && turn.reasoning.isBlank()) remove(msgId) // tool-only turn: the tool cards say it all
@@ -165,14 +199,68 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
                     .put("function", JSONObject().put("name", it.name).put("arguments", it.arguments))
             }))
             history.put(msg)
-            if (turn.toolCalls.isEmpty()) return
+            if (turn.finishReason == "length") {
+                add(Event.Info(id(), "The reply was cut off: the context window is full" +
+                    (limit?.let { " (${tokens(_context.value.used)} of ${tokens(it)} tokens)" } ?: "") +
+                    ". Long thinking uses it up fast — add /no_think, tap New session, or raise the context size on the Server tab.",
+                    error = true))
+                return
+            }
+            if (turn.toolCalls.isEmpty()) {
+                // Small models often announce a step ("I'll create the file now.") and end the turn.
+                // Push them on instead of stopping after one line.
+                // A task that ended before touching any tool almost always means the model only
+                // wrote a plan; one nudge costs a single round if it really was just a question.
+                val planOnly = toolCallsThisTask == 0 && nudges == 0
+                if (nudges < MAX_NUDGES && (planOnly || lastToolFailed || announcesAction(turn.content))) {
+                    nudges++
+                    add(Event.Info(id(),
+                        if (lastToolFailed) "The last tool call failed and the model stopped; asking it to fix that itself."
+                        else "The model described a step without doing it; asking it to go ahead."))
+                    history.put(JSONObject().put("role", "user").put("content",
+                        (if (lastToolFailed) "The last tool call failed. Fix the cause yourself (for example create the missing file) and try again. "
+                        else "Do it yourself now by calling the tools (you can run commands with run_shell). ") +
+                            "Only reply without a tool call once the whole task is done."))
+                    lastToolFailed = false
+                    return@repeat
+                }
+                return
+            }
 
+            toolCallsThisTask += turn.toolCalls.size
             for (call in turn.toolCalls) {
                 val result = runTool(tools, call)
+                lastToolFailed = failed(result)
                 history.put(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", result))
             }
         }
         add(Event.Info(id(), "Stopped after $MAX_STEPS steps. Send \"continue\" to keep going."))
+    }
+
+    /**
+     * Frees context by blanking all but the newest tool results and the bodies of old file writes.
+     * Returns false when there was nothing left to trim.
+     */
+    private fun compact(): Boolean {
+        var trimmed = 0
+        val toolIdx = (0 until history.length()).filter { history.getJSONObject(it).optString("role") == "tool" }
+        for (i in toolIdx.dropLast(KEEP_TOOL_RESULTS)) {
+            val m = history.getJSONObject(i)
+            if (m.optString("content") != TRIMMED && m.optString("content").length > 200) { m.put("content", TRIMMED); trimmed++ }
+        }
+        val lastUser = (0 until history.length()).lastOrNull { history.getJSONObject(it).optString("role") == "user" } ?: 0
+        for (i in 0 until lastUser) {
+            val calls = history.getJSONObject(i).optJSONArray("tool_calls") ?: continue
+            for (k in 0 until calls.length()) {
+                val f = calls.getJSONObject(k).getJSONObject("function")
+                val args = runCatching { JSONObject(f.getString("arguments")) }.getOrNull() ?: continue
+                if (args.optString("content").length > 200) {
+                    args.put("content", TRIMMED); f.put("arguments", args.toString()); trimmed++
+                }
+            }
+        }
+        if (trimmed > 0) add(Event.Info(id(), "Context almost full: trimmed $trimmed old tool output(s)."))
+        return trimmed > 0
     }
 
     private suspend fun runTool(tools: AgentTools, call: ToolCall): String {
@@ -245,5 +333,32 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
 
     companion object {
         const val MAX_STEPS = 30
+        private const val MAX_NUDGES = 2
+        private const val COMPACT_AT = 0.75
+        private const val KEEP_TOOL_RESULTS = 2
+        private const val TRIMMED = "[older output removed to free context]"
+
+        private val intent = Regex(
+            """(^|\b)(i'll|i will|i'm going to|let me|let's|now i|next,? i|first,? i|i need to|i should)\b|:\s*$""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        // "Please run the script to see the actual count." — handing the work back to the user.
+        private val handsBack = Regex(
+            """\b(please|you can|you could|you should|you may|you'll need to|you need to)\b.{0,40}\b(run|execute|create|open|check|try|type|use|ensure|make sure|verify|provide|confirm)\b|\bto see the (actual |final )?(result|output|count|answer)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /** A plan, a promise, or a request for the user to do a step, with no tool call behind it. */
+        fun announcesAction(text: String): Boolean {
+            val t = text.trim()
+            return t.isNotEmpty() && t.length < 600 && (intent.containsMatchIn(t) || handsBack.containsMatchIn(t))
+        }
+
+        /** Tool output that reports a failure: our "error: …" texts or a shell's non-zero exit. */
+        fun failed(result: String) = result.startsWith("error") || Regex("^exit [1-9]\\d*").containsMatchIn(result) ||
+            result.startsWith("killed after")
+
+        fun tokens(n: Int): String = if (n >= 1000) "%.1fK".format(java.util.Locale.US, n / 1000.0) else "$n"
     }
 }

@@ -299,3 +299,33 @@ java.io.InterruptedIOException: read interrupted by close() on another thread
   so a stray background failure is logged instead of killing the app and every llama.cpp child.
 - Lesson: a symptom described as a UI navigation bug ("opens another tab") can be a process
   death plus state restore. Check `logcat -b crash` first.
+
+## 2026-12-19 — v0.5.0: "Agent mode does one line and stops" + context meter
+
+### What "one line and stops" actually was (Pixel 4, Qwen3-0.6B, 4K ctx)
+Reproduced three distinct ways, all ending the loop because a turn came back without a tool call:
+1. Thinking on: ~8,000 chars (~2K tokens) of `<think>` at 6 tok/s (≈5 min), then `write_file`, then
+   "Please run the script to see the actual count." → stop. Peak context 3.1K/4.1K.
+2. Thinking off: a numbered plan and no tool call at all → stop.
+3. `run_shell sh count.sh` before writing it → `exit 127` → "Please ensure that the file exists" → stop.
+
+### Fixes
+- **Context meter** (Agent + Chat headers): `Context 1.3K / 4.1K · 32%`, amber >75%, red >90%.
+  Numbers come from llama-server's final SSE chunk (`timings.cache_n + prompt_n + predicted_n`),
+  limit from `GET /props`. Each agent reply's meta also shows its context.
+- **Context full is explained, not silent**: `finish_reason: length` and the server's
+  `exceed_context_size_error` (HTTP 400, carries `n_prompt_tokens`/`n_ctx`) become a red message with
+  what to do; before that, `compact()` blanks old tool results and old write bodies (at 75% and on
+  overflow, then retries).
+- **Thinking off by default** for the agent via `chat_template_kwargs: {enable_thinking: false}`
+  (checked with curl: 0 reasoning chars, 37 tokens for "17*3"). Toggle in Setup.
+- **Nudges** (≤2 per task): plan-only first reply; last tool failed; reply that announces a step
+  or hands it back to the user ("please run…", "you can…", "I'll…").
+
+### Honest result
+Scenario 3 after the fix: the nudge fired ("The last tool call failed…"), and 0.6B answered
+"I created the file count.sh … run successfully" — no tool call, file does not exist. Loop
+mechanics are right; a 0.6B model can't do multi-step agent work. Needs ≥1.7B (4B+ better).
+
+### Media
+- `assets/v0.5-agent-context-meter.png` — meter, failed-tool nudge, and the hallucinated summary.

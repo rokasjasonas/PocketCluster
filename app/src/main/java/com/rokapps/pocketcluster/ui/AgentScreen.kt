@@ -55,6 +55,7 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
     val running by agent.running.collectAsStateWithLifecycle()
     val approval by agent.approval.collectAsStateWithLifecycle()
     val server by cluster.serverState.collectAsStateWithLifecycle()
+    val context by agent.context.collectAsStateWithLifecycle()
     var input by rememberSaveable { mutableStateOf("") }
     var settings by rememberSaveable { mutableStateOf(false) }
     var showThinking by rememberSaveable { mutableStateOf(false) }
@@ -80,6 +81,9 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
             TextButton(onClick = { showThinking = !showThinking }) { Text(if (showThinking) "Hide thinking" else "Thinking") }
             TextButton(onClick = { settings = !settings }) { Text(if (settings) "Done" else "Setup") }
         }
+        if (context.used > 0 || context.limit != null) {
+            ContextMeter(context.used, context.limit ?: (if (local) cluster.contextSize else null), Modifier.fillMaxWidth().padding(bottom = 6.dp))
+        }
         if (settings) {
             Column(
                 Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState())
@@ -101,6 +105,14 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                         Muted("Off: you confirm every file change and command.")
                     }
                     Switch(auto, { auto = it; agent.autoApprove = it })
+                }
+                var think by remember { mutableStateOf(agent.thinking) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Let the model think")
+                        Muted("Qwen3 thinking: sometimes smarter, but each step can take minutes on a phone and fills the context.")
+                    }
+                    Switch(think, { think = it; agent.thinking = it })
                 }
                 Text("Web", fontWeight = FontWeight.SemiBold)
                 var web by remember { mutableStateOf(agent.webEnabled) }

@@ -21,6 +21,10 @@ class ChatSession(private val cluster: Cluster) {
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
+    /** Tokens the conversation occupied in the server's context after the last reply. */
+    private val _contextUsed = MutableStateFlow(0)
+    val contextUsed: StateFlow<Int> = _contextUsed.asStateFlow()
+
     private var job: Job? = null
 
     fun send(text: String) {
@@ -37,6 +41,7 @@ class ChatSession(private val cluster: Cluster) {
                 val stats = ChatClient("http://127.0.0.1:${cluster.serverPort}", cluster.apiKey).stream(history) { thinking, delta ->
                     edit { b -> if (thinking) b.copy(thinking = b.thinking + delta) else b.copy(text = b.text + delta) }
                 }
+                stats?.contextUsed?.takeIf { it > 0 }?.let { _contextUsed.value = it }
                 val secs = (System.currentTimeMillis() - started) / 1000.0
                 edit {
                     it.copy(meta = stats?.let { s ->
@@ -56,5 +61,5 @@ class ChatSession(private val cluster: Cluster) {
 
     fun stop() { job?.cancel() }
 
-    fun clear() { if (!_busy.value) _bubbles.value = emptyList() }
+    fun clear() { if (!_busy.value) { _bubbles.value = emptyList(); _contextUsed.value = 0 } }
 }

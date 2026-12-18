@@ -58,6 +58,16 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
 ## Agent / phone control (don't break these)
 - llama-server b13468 has jinja on by default, so OpenAI `tools` work with Qwen3 templates. Verified
   with a direct curl returning `finish_reason: tool_calls`.
+- Context use comes from llama-server's final SSE chunk: `timings.cache_n + prompt_n + predicted_n`
+  (or `usage.total_tokens` with `stream_options.include_usage`); the window from `GET /props`
+  (`default_generation_settings.n_ctx`). Over-long requests fail with HTTP 400
+  `exceed_context_size_error` (`n_prompt_tokens`, `n_ctx`) → `ContextFullException` → `Agent.compact()`
+  blanks old tool results / write bodies and retries; past 75% it compacts proactively.
+- Thinking is off by default for the agent (`chat_template_kwargs.enable_thinking=false`): Qwen3-0.6B
+  thought ~2K tokens per step (minutes at 6 tok/s) and still ended the task with one line.
+- Nudges (max 2 per task): plan-only first reply (no tool used yet), a failed last tool (`exit N`,
+  `error: …`), or text that announces a step / hands it back to the user (`Agent.announcesAction`).
+  0.6B still hallucinates "I created the file" after a nudge — that is the model, not the loop.
 - Tool results are truncated head+tail to 8 KB; the system message is rebuilt on every send so
   toggling web/phone takes effect mid-session.
 - `PhoneControl` refuses an index-based tap/type if the foreground package changed since the last

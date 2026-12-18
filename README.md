@@ -24,6 +24,8 @@ project folder with tools: list/read/write/edit files, search, run shell command
 no root), web search/fetch, and, if you turn it on, **phone control**: reading the screen,
 tapping, typing, scrolling and opening apps through an accessibility service. Writes, shell
 commands and phone actions ask first (in the app and as a notification) unless auto-approve is on.
+The header shows how much of the model's context window the session uses; old tool output is
+trimmed automatically near the limit. Thinking is off by default (Setup → "Let the model think").
 It can use this phone's server or any OpenAI-compatible endpoint (another PocketCluster phone,
 LM Studio, …). Use 8–16K context. Tiny models (0.6B) manage single explicit steps; real tasks want
 8B+ or a 30B-A3B across the cluster. Building APKs needs a JDK + Android SDK on the phone
