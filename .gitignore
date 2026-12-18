@@ -1,0 +1,12 @@
+# Gradle / Android
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+captures/
+# Native binaries are built from llama.cpp by scripts/build-llama.sh, never committed
+app/src/main/jniLibs/
+# Release artifacts copied out of the release worktree
+dist/
