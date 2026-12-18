@@ -21,7 +21,16 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
   variants; `GgufFiles` handles split naming (`-00001-of-0000N.gguf`).
 - `core/RamCleaner.kt` — "Free up RAM": `killBackgroundProcesses` per package on Android ≤13,
   `am kill-all` through Shizuku (reflection on private `Shizuku.newProcess`) on 14+.
-- `ui/` — four tabs: Cluster, Models, Server, Chat.
+- `core/Markdown.kt` — tiny pure Markdown parser (`MarkdownTest`); `ui/MarkdownText.kt` renders it.
+- `core/ChatSession.kt` — Chat tab state, app-scoped so leaving the tab keeps the conversation
+  and a streaming reply.
+- `core/agent/` — the Agent tab: `Agent` (loop, approvals, settings), `AgentClient` (streaming
+  OpenAI tool calls, stitched by `index`), `AgentTools` (workspace-confined file tools + shell;
+  `AgentToolsTest`), `Web` (SearXNG / Brave / DuckDuckGo-lite + page-to-text; `WebTest`),
+  `ApprovalNotifier` (Allow/Deny notification actions).
+- `core/phone/` — `PhoneService` (accessibility service, does nothing by itself) and
+  `PhoneControl` (numbered screen dump + tap/type/scroll/keys/open_app).
+- `ui/` — five tabs: Cluster, Models, Server, Chat, Agent.
 
 ## How the cluster works (don't break these)
 - Executables ship as `libllama-server.so` / `libggml-rpc-server.so` in jniLibs and are exec'd
@@ -45,6 +54,26 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
   rest by name. `LocalModel` groups parts; incomplete sets are flagged.
 - Ports are deliberately below 32768 (status 28051, worker RPC 28052, local RPC 28053, API 8080):
   a real Pixel 4 had 50012–50059 (incl. llama.cpp's default 50052) already bound.
+
+## Agent / phone control (don't break these)
+- llama-server b13468 has jinja on by default, so OpenAI `tools` work with Qwen3 templates. Verified
+  with a direct curl returning `finish_reason: tool_calls`.
+- Tool results are truncated head+tail to 8 KB; the system message is rebuilt on every send so
+  toggling web/phone takes effect mid-session.
+- `PhoneControl` refuses an index-based tap/type if the foreground package changed since the last
+  screen dump or the node no longer refreshes. Without that, a stale index tapped the old
+  coordinates in whatever app was in front.
+- `ClusterService` stops ITSELF when idle (`idleWatch`); callers only start it. `onStartCommand`
+  calls `startForeground` every time. Stopping it from outside raced `startForegroundService` and
+  crashed with `ForegroundServiceDidNotStartInTimeException`.
+- Network search (`Discovery.scanSubnets`) does one HTTP `/status` GET per address (500 ms connect).
+  A separate bare TCP probe stalled single-threaded status servers. Tailscale's 100.x/10 is skipped.
+
+Testing phone control on the emulator: enable the service with
+`adb shell settings put secure enabled_accessibility_services com.rokapps.pocketcluster/com.rokapps.pocketcluster.core.phone.PhoneService`
+(adb-installed apps are not "restricted"). The emulator can use the Pixel's server as a remote
+endpoint (`http://<pixel-wifi-ip>:8080` + its API key). Network search can be tested on the
+emulator against a fake `/status` server on the host at 10.0.2.2:28051.
 
 ## Building (Linux)
 ```sh

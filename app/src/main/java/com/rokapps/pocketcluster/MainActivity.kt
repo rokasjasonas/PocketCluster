@@ -18,6 +18,6 @@ class MainActivity : ComponentActivity() {
                 .launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         val app = application as PocketApp
-        setContent { PocketClusterApp(app.cluster, app.agent) }
+        setContent { PocketClusterApp(app.cluster, app.agent, app.chat) }
     }
 }

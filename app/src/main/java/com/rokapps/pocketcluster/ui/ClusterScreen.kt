@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -105,6 +106,22 @@ fun ClusterScreen(cluster: Cluster) {
 
         Section("Other phones") {
             Muted("Tick the workers the coordinator should use. Phones on the same Wi-Fi appear automatically.")
+            val scan by cluster.scan.collectAsStateWithLifecycle()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { cluster.scanNetwork() }, enabled = scan !is Cluster.Scan.Running) { Text("Search network") }
+                Muted(
+                    when (val sc = scan) {
+                        is Cluster.Scan.Running -> if (sc.total == 0) "Scanning…" else "Scanning ${sc.done}/${sc.total} addresses…"
+                        is Cluster.Scan.Finished -> if (sc.error != null) "Scan failed: ${sc.error}" else if (sc.found == 0) "No new workers found on this network." else "Found ${sc.found} new worker(s)."
+                        Cluster.Scan.Idle -> "Checks every address on this Wi-Fi for running workers."
+                    },
+                    Modifier.weight(1f),
+                )
+            }
+            if (scan is Cluster.Scan.Running) {
+                val sc = scan as Cluster.Scan.Running
+                LinearProgressIndicator(progress = { if (sc.total == 0) 0f else sc.done / sc.total.toFloat() }, modifier = Modifier.fillMaxWidth())
+            }
             if (peers.isEmpty()) Muted("None found yet. Start PocketCluster as a worker on another phone.")
             peers.values.sortedBy { it.name }.forEach { p ->
                 var editing by remember(p.id) { mutableStateOf(false) }

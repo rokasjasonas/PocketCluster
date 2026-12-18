@@ -2,6 +2,7 @@ package com.rokapps.pocketcluster.core.agent
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.rokapps.pocketcluster.core.phone.PhoneControl
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -13,7 +14,12 @@ import java.util.concurrent.TimeUnit
  * NOT sandboxed beyond what Android gives the app (its own uid, no root), which is why shell
  * commands and writes need approval unless the user turns on auto-approve.
  */
-class AgentTools(val root: File, private val shellEnv: Map<String, String> = emptyMap()) {
+class AgentTools(
+    val root: File,
+    private val shellEnv: Map<String, String> = emptyMap(),
+    private val web: Web? = null,
+    private val phone: PhoneControl? = null,
+) {
 
     data class Spec(val name: String, val description: String, val params: JSONObject, val mutates: Boolean)
 
@@ -34,19 +40,32 @@ class AgentTools(val root: File, private val shellEnv: Map<String, String> = emp
         Spec("run_shell", "Run a shell command (Android toybox /system/bin/sh) in the workspace root. Returns exit code and combined output. No root, no package managers unless installed.",
             schema("command" to str("The command line"), "timeout_seconds" to int("Default 60, max 600"),
                 required = listOf("command")), true),
-    )
+    ) + (if (web == null) emptyList() else listOf(
+        Spec("web_search", "Search the web. Returns titles, URLs and snippets.",
+            schema("query" to str("Search query")), false),
+        Spec("web_fetch", "Download a web page or text file and return it as plain text.",
+            schema("url" to str("http(s) URL"), "max_chars" to int("Default 8000"), required = listOf("url")), false),
+    )) + (if (phone == null) emptyList() else listOf(
+        Spec("phone", "Operate this Android phone like a user: read the screen, tap, type, scroll, press keys, open apps. " +
+            "Start with action=screen. Every action returns the updated screen.", PhoneControl.schema, true),
+    ))
 
     fun openAiTools(): JSONArray = JSONArray(specs.map {
         JSONObject().put("type", "function").put("function",
             JSONObject().put("name", it.name).put("description", it.description).put("parameters", it.params))
     })
 
-    fun mutates(name: String) = specs.firstOrNull { it.name == name }?.mutates ?: true
+    fun mutates(name: String, args: JSONObject = JSONObject()) =
+        if (name == "phone") phone?.mutates(args.optString("action")) ?: true
+        else specs.firstOrNull { it.name == name }?.mutates ?: true
 
     /** Runs a tool. Never throws for tool-level failures: errors are returned as text for the model. */
     suspend fun run(name: String, args: JSONObject): String = withContext(Dispatchers.IO) {
         try {
             when (name) {
+                "web_search" -> web?.search(args.getString("query")) ?: "error: web access is off"
+                "web_fetch" -> web?.fetch(args.getString("url"), args.optInt("max_chars", MAX_RESULT)) ?: "error: web access is off"
+                "phone" -> phone?.run(args) ?: "error: phone control is off"
                 "list_dir" -> listDir(resolve(args.optString("path", ".")))
                 "read_file" -> readFile(resolve(args.getString("path")), args.optInt("offset", 1), args.optInt("limit", 400))
                 "write_file" -> {

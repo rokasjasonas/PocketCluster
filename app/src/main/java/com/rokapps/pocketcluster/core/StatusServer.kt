@@ -52,9 +52,9 @@ class StatusServer(private val port: Int, private val status: () -> JSONObject) 
     }
 
     companion object {
-        fun fetch(host: String, port: Int): JSONObject? = runCatching {
+        fun fetch(host: String, port: Int, connectTimeoutMs: Int = 2000): JSONObject? = runCatching {
             val c = URL("http://$host:$port/status").openConnection() as HttpURLConnection
-            c.connectTimeout = 2000
+            c.connectTimeout = connectTimeoutMs
             c.readTimeout = 2000
             try { JSONObject(c.inputStream.bufferedReader().readText()) } finally { c.disconnect() }
         }.getOrNull()

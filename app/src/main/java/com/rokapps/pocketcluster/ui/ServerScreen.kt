@@ -21,6 +21,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,12 +76,27 @@ fun ServerScreen(cluster: Cluster) {
                     Muted(bytes(m.sizeBytes))
                 }
             }
+            // Keep the raw text: clamping on every keystroke made the field impossible to clear
+            // and retype (deleting to "" was ignored, "8" jumped to 512).
+            var ctxText by remember { mutableStateOf(ctxSize.toString()) }
+            val ctxValid = ctxText.toIntOrNull()?.let { it in 512..131072 } == true
             OutlinedTextField(
-                value = ctxSize.toString(),
-                onValueChange = { v -> v.toIntOrNull()?.let { ctxSize = it.coerceIn(512, 131072); cluster.contextSize = ctxSize } },
+                value = ctxText,
+                onValueChange = { v ->
+                    ctxText = v.filter(Char::isDigit).take(6)
+                    ctxText.toIntOrNull()?.takeIf { it in 512..131072 }?.let { ctxSize = it; cluster.contextSize = it }
+                },
                 label = { Text("Context size (tokens)") }, singleLine = true, enabled = idle,
+                isError = !ctxValid,
+                supportingText = { Text(if (ctxValid) "Agent work: 8192–16384 recommended" else "512 – 131072") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(4096, 8192, 16384, 32768).forEach { n ->
+                    OutlinedButton(onClick = { ctxText = n.toString(); ctxSize = n; cluster.contextSize = n }, enabled = idle,
+                        contentPadding = PaddingValues(horizontal = 10.dp)) { Text("${n / 1024}K") }
+                }
+            }
         }
 
         if (plan != null) Section("Memory plan") {

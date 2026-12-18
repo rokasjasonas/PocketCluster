@@ -166,6 +166,28 @@ class Cluster(private val ctx: Context) {
         discovery.addManual("$host:$port")
     }
 
+    sealed interface Scan {
+        data object Idle : Scan
+        data class Running(val done: Int, val total: Int) : Scan
+        data class Finished(val found: Int, val error: String? = null) : Scan
+    }
+
+    private val _scan = MutableStateFlow<Scan>(Scan.Idle)
+    val scan: StateFlow<Scan> = _scan.asStateFlow()
+
+    /** LAN sweep for other PocketCluster phones; hits are added (and remembered) like manual peers. */
+    fun scanNetwork() {
+        if (_scan.value is Scan.Running) return
+        _scan.value = Scan.Running(0, 0)
+        scope.launch {
+            val result = runCatching { discovery.scanSubnets { d, t -> _scan.value = Scan.Running(d, t) } }
+            result.exceptionOrNull()?.let { android.util.Log.w("PocketCluster", "network scan failed", it) }
+            val found = result.getOrDefault(emptyList())
+            found.forEach { addManualPeer(it) }
+            _scan.value = Scan.Finished(found.size, result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName })
+        }
+    }
+
     fun removeManualPeer(p: Peer) {
         prefs.edit().putStringSet("manual", manualPeers - "${p.host}:${p.statusPort}").apply()
         discovery.removeManual(p.id)

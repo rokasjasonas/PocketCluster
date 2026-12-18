@@ -17,6 +17,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
@@ -138,6 +143,33 @@ class Discovery(private val ctx: Context, private val scope: CoroutineScope) {
     }
 
     fun removeManual(id: String) = _peers.update { it - id }
+
+    /**
+     * Sweeps every /24 this phone is on (Wi-Fi, USB tether, … — not Tailscale's /10) for a
+     * PocketCluster status endpoint. Catches phones NSD misses: routers that drop multicast,
+     * guest networks, client isolation off but mDNS filtered. Returns "host:port" of each hit.
+     */
+    suspend fun scanSubnets(onProgress: (done: Int, total: Int) -> Unit): List<String> = coroutineScope {
+        val own = DeviceInfo.addresses().map { it.ip }.toSet()
+        val known = _peers.value.values.map { it.host }.toSet()
+        val targets = own.filterNot { it.startsWith("100.") } // Tailscale CGNAT range is far too big
+            .map { it.substringBeforeLast('.') }.distinct()
+            .flatMap { net -> (1..254).map { "$net.$it" } }
+            .filter { it !in own && it !in known }
+        val done = java.util.concurrent.atomic.AtomicInteger()
+        val gate = Semaphore(64)
+        targets.map { ip ->
+            async(Dispatchers.IO) {
+                gate.withPermit {
+                    // One HTTP request per address (no separate TCP probe: an empty connection can
+                    // stall a single-threaded status server long enough to miss it).
+                    val hit = StatusServer.fetch(ip, STATUS_PORT, connectTimeoutMs = 500)?.optString("app") == "PocketCluster"
+                    onProgress(done.incrementAndGet(), targets.size)
+                    if (hit) "$ip:$STATUS_PORT" else null
+                }
+            }
+        }.awaitAll().filterNotNull()
+    }
 
     fun refreshAll() = _peers.value.keys.forEach { refresh(it) }
 

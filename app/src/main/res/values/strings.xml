@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">PocketCluster</string>
+    <string name="phone_control_label">PocketCluster agent</string>
+    <string name="phone_control_description">Lets the PocketCluster agent read what is on screen and tap, type and scroll for you while it runs a task you gave it. It only acts while an agent task is running, and asks before each action unless you turned on auto-approve. With a remote model endpoint, screen contents are sent to that server.</string>
 </resources>

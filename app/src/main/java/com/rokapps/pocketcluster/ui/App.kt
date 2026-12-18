@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rokapps.pocketcluster.core.ChatSession
 import com.rokapps.pocketcluster.core.Cluster
 import com.rokapps.pocketcluster.core.agent.Agent
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -69,7 +70,7 @@ private enum class Tab(val label: String, val glyph: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PocketClusterApp(cluster: Cluster, agent: Agent) {
+fun PocketClusterApp(cluster: Cluster, agent: Agent, chat: ChatSession) {
     MaterialTheme(colorScheme = Colors) {
         var tab by rememberSaveable { mutableIntStateOf(0) }
         // The tab bar would otherwise sit between the keyboard and the text field.
@@ -97,7 +98,7 @@ fun PocketClusterApp(cluster: Cluster, agent: Agent) {
                     Tab.Cluster -> ClusterScreen(cluster)
                     Tab.Models -> ModelsScreen(cluster)
                     Tab.Server -> ServerScreen(cluster)
-                    Tab.Chat -> ChatScreen(cluster)
+                    Tab.Chat -> ChatScreen(cluster, chat)
                     Tab.Agent -> AgentScreen(cluster, agent)
                 }
             }

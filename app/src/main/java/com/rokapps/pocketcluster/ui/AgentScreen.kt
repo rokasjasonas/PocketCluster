@@ -1,5 +1,10 @@
 package com.rokapps.pocketcluster.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -97,6 +102,25 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                     }
                     Switch(auto, { auto = it; agent.autoApprove = it })
                 }
+                Text("Web", fontWeight = FontWeight.SemiBold)
+                var web by remember { mutableStateOf(agent.webEnabled) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Search and read the web")
+                        Muted("Keyless search engines often block apps; a SearXNG instance or a Brave Search API key (free tier) is reliable.")
+                    }
+                    Switch(web, { web = it; agent.webEnabled = it })
+                }
+                if (web) {
+                    var searx by remember { mutableStateOf(agent.searxUrl) }
+                    var brave by remember { mutableStateOf(agent.braveKey) }
+                    OutlinedTextField(searx, { searx = it; agent.searxUrl = it }, Modifier.fillMaxWidth(),
+                        label = { Text("SearXNG URL (optional)") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                    OutlinedTextField(brave, { brave = it; agent.braveKey = it }, Modifier.fillMaxWidth(),
+                        label = { Text("Brave Search API key (optional)") }, singleLine = true)
+                }
+                PhoneControlSetup(agent)
                 Text("Model endpoint", fontWeight = FontWeight.SemiBold)
                 Muted("Leave empty to use this phone's AI server. Or point at a bigger model elsewhere: another phone's PocketCluster server, LM Studio, OpenRouter…")
                 OutlinedTextField(
@@ -221,5 +245,43 @@ private fun CodeBox(text: String) {
             .verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()),
     ) {
         Text(text, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color(0xFFC8D0F0), softWrap = false)
+    }
+}
+
+@Composable
+private fun PhoneControlSetup(agent: Agent) {
+    val ctx = LocalContext.current
+    var on by remember { mutableStateOf(agent.phoneEnabled) }
+    // Re-check whenever the screen comes back from Settings.
+    var serviceOn by remember { mutableStateOf(agent.phone.enabled) }
+    LifecycleResumeEffect(Unit) { serviceOn = agent.phone.enabled; onPauseOrDispose {} }
+    Text("Phone control", fontWeight = FontWeight.SemiBold)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Let the agent use this phone")
+            Muted("Reads the screen, taps, types, scrolls and opens apps. Every action asks first unless auto-approve is on.")
+        }
+        Switch(on, { on = it; agent.phoneEnabled = it })
+    }
+    if (on) {
+        if (serviceOn) Muted("✓ Accessibility service \"PocketCluster agent\" is on.")
+        else {
+            Text(
+                "Turn on \"PocketCluster agent\" in Settings › Accessibility. If Android says it is a restricted setting, " +
+                    "open App info › ⋮ › Allow restricted settings first (sideloaded apps on Android 13+).",
+                color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) { Text("Accessibility") }
+                TextButton(onClick = {
+                    ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }) { Text("App info") }
+            }
+        }
+        if (agent.endpoint.isNotBlank()) Muted("⚠ With a remote endpoint, what is on your screen is sent to that server.")
+        if (agent.autoApprove) Text(
+            "⚠ Auto-approve is on: the agent can tap and type anywhere without asking. Consider turning it off while phone control is on.",
+            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+        )
     }
 }

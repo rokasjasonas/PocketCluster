@@ -221,3 +221,61 @@ fits badge without fetching 30 file trees. `expand[]=gated` flags login-only rep
 
 ### Blog angle
 "Android 14 took away 'close other apps': getting it back with Shizuku."
+
+## 2026-12-19 — v0.4.0: agent tab, phone control, markdown, network search
+
+### What changed
+- **Agent tab** (Claude Code-style loop): streaming OpenAI tool calls against llama-server, with tools for
+  files, shell, web, and phone. Approvals appear in-app and as a heads-up notification with
+  Allow / Deny / Allow all.
+- **Phone control** through an AccessibilityService: a numbered screen dump (`[10] FrameLayout "Alarm" (tap) @108,2232`)
+  plus tap/type/scroll/keys/open_app. Every action returns the new screen.
+- **Markdown** in chat, from our own 150-line parser. `multiplatform-markdown-renderer` 0.46 needs
+  Kotlin stdlib 2.4.x and the project is on 2.3.21.
+- **Chat keeps its state** across tabs (`ChatSession` held by the Application).
+- **Search network**: a /24 sweep for workers when mDNS is filtered.
+- **RAM slider**: the far right / **Max** button means "max available". It used to be the far
+  left, which read as zero.
+
+### Errors & fixes
+- `ForegroundServiceDidNotStartInTimeException` (crash + ANR on the Pixel). `ClusterService.sync()`
+  called `stopService()` right after `startForegroundService()` when a download or server failed
+  fast, so `startForeground` never ran. Fix: callers only start the service, `onStartCommand`
+  always calls `startForeground`, and the service `stopSelf()`s when `needsForeground` is false.
+- Chat prompt field floated one navigation-bar height above the keyboard. `imePadding()` inside a
+  Scaffold whose padding already counted the nav bar. Fix: `padding(pad).consumeWindowInsets(pad).imePadding()`
+  on the content, and hide the bottom bar while the IME is visible.
+- The context field could not be retyped: it clamped on every keystroke (`""` was ignored and
+  `8` jumped to 512), and adb typing produced 131072. Fix: keep the raw text, apply only valid
+  values, and add 4K/8K/16K/32K presets.
+- Network search missed a worker on the first try. The bare TCP probe stalled the
+  single-threaded test server, so the follow-up GET timed out. Fix: one GET per address.
+- **Stale index tap**: the model tapped `#10` ("Alarm" in Clock) after the screen had changed to
+  PocketCluster. The tap hit our Cluster tab at the same coordinates. Fix: refuse index actions when
+  the foreground package changed or the node no longer refreshes, and return the fresh screen.
+
+### Decisions
+- Accessibility service over Shizuku for phone control. It works on every Android version without
+  re-arming after reboot, and accessibility services are exempt from background-activity-start
+  limits, so `open_app` works while the agent runs in the background. Off by default, plus a separate in-app toggle.
+- Read-only phone actions (`screen`, `list_apps`) skip approval once the user enabled phone control;
+  anything that taps or types asks.
+- Web search: DuckDuckGo html/lite and Mojeek both served bot checks to a scripted client. So
+  search uses a user-configured SearXNG URL or Brave API key, with DDG lite as best effort.
+  `web_fetch` always works.
+
+### Results
+- Pixel 4, Qwen3-0.6B Q8, 8K ctx: chat ~18 tok/s; the agent made a proper `write_file` call, approved
+  in-app (notification id 7 posted), and wrote the file. With the 6-tool prompt, 0.6B sometimes
+  *describes* calls instead of making them. The system prompt now says "Act by calling the tools".
+- Emulator agent → Pixel's server as remote endpoint: `open_app Clock` then `tap #10` opened the
+  Alarm tab.
+
+### Media & examples
+- `assets/v0.4-chat-keyboard.png`: prompt field sitting on the keyboard, tab bar hidden.
+- `assets/v0.4-chat-markdown.png`: bullets, bold and a Kotlin code block.
+- `assets/v0.4-agent-write-file.png`: tool card, approval, result.
+- `assets/v0.4-agent-phone-control.png`: emulator agent driving the Clock app.
+
+### Blog angle
+"A Claude Code-style agent on a 6 GB phone, and why an index-based tap needs a staleness check."

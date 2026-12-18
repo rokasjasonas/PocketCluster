@@ -20,10 +20,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,55 +30,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.rokapps.pocketcluster.core.ChatClient
-import com.rokapps.pocketcluster.core.ChatMessage
+import com.rokapps.pocketcluster.core.ChatSession
 import com.rokapps.pocketcluster.core.Cluster
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-
-private data class Bubble(val role: String, val text: String, val thinking: String = "", val meta: String = "")
 
 @Composable
-fun ChatScreen(cluster: Cluster) {
+fun ChatScreen(cluster: Cluster, chat: ChatSession) {
     val state by cluster.serverState.collectAsStateWithLifecycle()
     val ready = state is Cluster.ServerState.Ready
-    val bubbles = remember { mutableStateListOf<Bubble>() }
-    var input by remember { mutableStateOf("") }
-    var job by remember { mutableStateOf<Job?>(null) }
-    var showThinking by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val bubbles by chat.bubbles.collectAsStateWithLifecycle()
+    val busy by chat.busy.collectAsStateWithLifecycle()
+    var input by rememberSaveable { mutableStateOf("") }
+    var showThinking by rememberSaveable { mutableStateOf(false) }
     val list = rememberLazyListState()
-    LaunchedEffect(bubbles.size, bubbles.lastOrNull()?.text?.length) {
+    LaunchedEffect(bubbles.size, bubbles.lastOrNull()?.let { it.text.length + it.thinking.length }) {
         if (bubbles.isNotEmpty()) list.scrollToItem(bubbles.lastIndex)
     }
 
     fun send() {
-        val text = input.trim().ifEmpty { return }
+        chat.send(input.trim())
         input = ""
-        bubbles += Bubble("user", text)
-        val history = bubbles.filter { it.text.isNotEmpty() }.map { ChatMessage(it.role, it.text) }
-        bubbles += Bubble("assistant", "")
-        val idx = bubbles.lastIndex
-        job = scope.launch {
-            val started = System.currentTimeMillis()
-            try {
-                val client = ChatClient("http://127.0.0.1:${cluster.serverPort}", cluster.apiKey)
-                val stats = client.stream(history) { thinking, delta ->
-                    scope.launch {
-                        val b = bubbles[idx]
-                        bubbles[idx] = if (thinking) b.copy(thinking = b.thinking + delta) else b.copy(text = b.text + delta)
-                    }
-                }
-                val secs = (System.currentTimeMillis() - started) / 1000.0
-                bubbles[idx] = bubbles[idx].copy(
-                    meta = stats?.let { "%d tokens · %.1f tok/s · prompt %.0f tok/s · %.0fs".format(it.tokens, it.tokensPerSecond, it.promptTokensPerSecond, secs) } ?: ""
-                )
-            } catch (e: Exception) {
-                bubbles[idx] = bubbles[idx].copy(meta = "error: ${e.message}")
-            } finally {
-                job = null
-            }
-        }
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -92,7 +61,7 @@ fun ChatScreen(cluster: Cluster) {
                 Modifier.weight(1f),
             )
             TextButton(onClick = { showThinking = !showThinking }) { Text(if (showThinking) "Hide thinking" else "Show thinking") }
-            TextButton(onClick = { bubbles.clear() }, enabled = job == null) { Text("Clear") }
+            TextButton(onClick = { chat.clear() }, enabled = !busy) { Text("Clear") }
         }
         LazyColumn(
             state = list, modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -128,7 +97,7 @@ fun ChatScreen(cluster: Cluster) {
                 placeholder = { Text(if (ready) "Message (add /no_think to skip Qwen3 thinking)" else "Server not running") },
                 enabled = ready, maxLines = 5,
             )
-            if (job != null) OutlinedButton(onClick = { job?.cancel() }) { Text("Stop") }
+            if (busy) OutlinedButton(onClick = { chat.stop() }) { Text("Stop") }
             else Button(onClick = ::send, enabled = ready && input.isNotBlank()) { Text("Send") }
         }
     }
