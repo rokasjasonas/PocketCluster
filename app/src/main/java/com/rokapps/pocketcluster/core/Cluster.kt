@@ -3,6 +3,7 @@ package com.rokapps.pocketcluster.core
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +31,11 @@ import java.security.SecureRandom
  *               0.0.0.0:<port> with --rpc <local,peers…> — the OpenAI-compatible AI server.
  */
 class Cluster(private val ctx: Context) {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Safety net: a stray exception in background work is logged instead of killing the app
+    // (and with it every llama.cpp child process).
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
+        android.util.Log.e("PocketCluster", "background task failed", e)
+    })
     private val prefs = ctx.getSharedPreferences("cluster", Context.MODE_PRIVATE)
 
     val discovery = Discovery(ctx, scope)

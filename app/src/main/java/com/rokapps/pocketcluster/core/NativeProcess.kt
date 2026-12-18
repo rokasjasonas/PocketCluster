@@ -63,11 +63,17 @@ class NativeProcess(val label: String, private val scope: CoroutineScope) {
         PidFile.add(ctx, pidOf(p))
         _state.value = State.Running
         scope.launch(Dispatchers.IO) {
-            p.inputStream.bufferedReader().useLines { lines ->
-                lines.forEach { line ->
-                    append(line)
-                    onLine(line)
+            // stop() destroys the process, which closes its pipe under a blocked readLine():
+            // that is an InterruptedIOException, i.e. end of output, not an error. Uncaught it
+            // crashed the whole app on "Stop server".
+            try {
+                p.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        append(line)
+                        runCatching { onLine(line) }
+                    }
                 }
+            } catch (_: java.io.IOException) {
             }
             val code = p.waitFor()
             PidFile.remove(ctx, pidOf(p))

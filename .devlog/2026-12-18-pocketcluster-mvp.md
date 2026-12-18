@@ -279,3 +279,23 @@ fits badge without fetching 30 file trees. `expand[]=gated` flags login-only rep
 
 ### Blog angle
 "A Claude Code-style agent on a 6 GB phone, and why an index-based tap needs a staleness check."
+
+## 2026-12-19 — v0.4.1: "Stop server opens Chat tab" was a crash
+
+The user reported that Stop server "opens the chat tab". Reproduced on the Pixel: after Stop, the
+phone was on the launcher. The app had died, and Android restored it on some other screen.
+
+```
+FATAL EXCEPTION: DefaultDispatcher-worker-4
+java.io.InterruptedIOException: read interrupted by close() on another thread
+  at java.io.BufferedReader.readLine(...)
+  at com.rokapps.pocketcluster.core.NativeProcess$start$4.invokeSuspend(NativeProcess.kt:131)
+```
+- Cause: `stop()` destroys the child, which closes its stdout pipe under the log reader's blocking
+  `readLine()`. That is end-of-output, but it surfaces as an IOException. Uncaught in a
+  `Cluster.scope` coroutine, it kills the process. This was the "unexplained Dispatchers.IO crash" in
+  the v0.3.0 crash buffer.
+- Fix: catch `IOException` around the reader. Added a `CoroutineExceptionHandler` on `Cluster.scope`
+  so a stray background failure is logged instead of killing the app and every llama.cpp child.
+- Lesson: a symptom described as a UI navigation bug ("opens another tab") can be a process
+  death plus state restore. Check `logcat -b crash` first.
