@@ -1,0 +1,203 @@
+package com.rokapps.pocketcluster.core.agent
+
+import android.content.Context
+import com.rokapps.pocketcluster.core.Cluster
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * A small coding agent in the style of Claude Code: the model gets file and shell tools over a
+ * workspace folder and loops (think → call tools → read results) until it answers without a
+ * tool call. Lives in the app scope so a run survives switching tabs.
+ */
+class Agent(private val ctx: Context, private val cluster: Cluster) {
+    private val prefs = ctx.getSharedPreferences("agent", Context.MODE_PRIVATE)
+
+    sealed interface Event {
+        val id: Int
+        data class User(override val id: Int, val text: String) : Event
+        data class Assistant(override val id: Int, val text: String, val thinking: String = "", val meta: String = "") : Event
+        data class Tool(
+            override val id: Int, val name: String, val args: String,
+            val status: Status = Status.Running, val result: String = "",
+        ) : Event
+        data class Info(override val id: Int, val text: String, val error: Boolean = false) : Event
+    }
+
+    enum class Status { WaitingApproval, Running, Done, Denied }
+
+    data class Approval(val eventId: Int, val name: String, val summary: String, val answer: CompletableDeferred<Boolean>)
+
+    private val _events = MutableStateFlow<List<Event>>(emptyList())
+    val events: StateFlow<List<Event>> = _events.asStateFlow()
+
+    private val _running = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    private val _approval = MutableStateFlow<Approval?>(null)
+    val approval: StateFlow<Approval?> = _approval.asStateFlow()
+
+    private var history = JSONArray()
+    private var job: Job? = null
+    private var nextId = 0
+
+    var autoApprove: Boolean
+        get() = prefs.getBoolean("auto", false)
+        set(v) = prefs.edit().putBoolean("auto", v).apply()
+
+    /** Empty = this phone's own AI server. Otherwise any OpenAI-compatible base URL. */
+    var endpoint: String
+        get() = prefs.getString("endpoint", "")!!
+        set(v) = prefs.edit().putString("endpoint", v.trim()).apply()
+    var endpointKey: String
+        get() = prefs.getString("endpointKey", "")!!
+        set(v) = prefs.edit().putString("endpointKey", v.trim()).apply()
+    var endpointModel: String
+        get() = prefs.getString("endpointModel", "")!!
+        set(v) = prefs.edit().putString("endpointModel", v.trim()).apply()
+
+    var project: String
+        get() = prefs.getString("project", "scratch")!!
+        set(v) {
+            val clean = v.trim().replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "scratch" }
+            prefs.edit().putString("project", clean).apply()
+        }
+
+    val workspaceRoot: File get() = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "workspace")
+    val workspace: File get() = File(workspaceRoot, project).apply { mkdirs() }
+
+    fun projects(): List<String> = workspaceRoot.listFiles()?.filter { it.isDirectory }?.map { it.name }?.sorted() ?: emptyList()
+
+    val usesLocalServer get() = endpoint.isBlank()
+
+    fun send(text: String) {
+        if (_running.value || text.isBlank()) return
+        if (history.length() == 0) history.put(JSONObject().put("role", "system").put("content", systemPrompt()))
+        history.put(JSONObject().put("role", "user").put("content", text))
+        add(Event.User(id(), text))
+        _running.value = true
+        job = cluster.scope.launch {
+            try {
+                loop()
+            } catch (e: CancellationException) {
+                add(Event.Info(id(), "Stopped."))
+            } catch (e: Exception) {
+                add(Event.Info(id(), "Error: ${e.message}", error = true))
+            } finally {
+                _approval.value?.answer?.complete(false)
+                _approval.value = null
+                _running.value = false
+                job = null
+            }
+        }
+    }
+
+    fun stop() { job?.cancel() }
+
+    fun answer(approve: Boolean) { _approval.value?.answer?.complete(approve) }
+
+    fun reset() {
+        if (_running.value) return
+        history = JSONArray()
+        _events.value = emptyList()
+    }
+
+    private suspend fun loop() {
+        val tools = AgentTools(workspace, mapOf("HOME" to workspace.path, "TMPDIR" to ctx.cacheDir.path))
+        val (url, key, model) = if (usesLocalServer) {
+            check(cluster.serverState.value is Cluster.ServerState.Ready) { "Start the AI server on the Server tab, or set a remote endpoint." }
+            Triple("http://127.0.0.1:${cluster.serverPort}", cluster.apiKey, "")
+        } else Triple(endpoint, endpointKey, endpointModel)
+        val client = AgentClient(url, key, model)
+
+        repeat(MAX_STEPS) {
+            val msgId = id()
+            add(Event.Assistant(msgId, ""))
+            val turn = client.complete(history, tools.openAiTools()) { thinking, delta ->
+                edit(msgId) { e -> (e as Event.Assistant).let { if (thinking) it.copy(thinking = it.thinking + delta) else it.copy(text = it.text + delta) } }
+            }
+            val meta = buildString {
+                if (turn.tokensPerSecond > 0) append("%.1f tok/s".format(turn.tokensPerSecond))
+                if (turn.finishReason == "length") append(" · cut off (context or max tokens)")
+            }
+            edit(msgId) { (it as Event.Assistant).copy(text = turn.content, meta = meta) }
+            if (turn.content.isBlank() && turn.reasoning.isBlank() && turn.toolCalls.isEmpty()) remove(msgId)
+
+            val msg = JSONObject().put("role", "assistant").put("content", turn.content)
+            if (turn.toolCalls.isNotEmpty()) msg.put("tool_calls", JSONArray(turn.toolCalls.map {
+                JSONObject().put("id", it.id).put("type", "function")
+                    .put("function", JSONObject().put("name", it.name).put("arguments", it.arguments))
+            }))
+            history.put(msg)
+            if (turn.toolCalls.isEmpty()) return
+
+            for (call in turn.toolCalls) {
+                val result = runTool(tools, call)
+                history.put(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", result))
+            }
+        }
+        add(Event.Info(id(), "Stopped after $MAX_STEPS steps. Send \"continue\" to keep going."))
+    }
+
+    private suspend fun runTool(tools: AgentTools, call: ToolCall): String {
+        val evId = id()
+        val args = runCatching { JSONObject(call.arguments.ifBlank { "{}" }) }.getOrElse {
+            add(Event.Tool(evId, call.name, call.arguments, Status.Done, "error: arguments are not valid JSON"))
+            return "error: arguments are not valid JSON: ${it.message}"
+        }
+        val summary = summarize(call.name, args)
+        add(Event.Tool(evId, call.name, summary, Status.Running))
+        if (tools.mutates(call.name) && !autoApprove) {
+            edit(evId) { (it as Event.Tool).copy(status = Status.WaitingApproval) }
+            val answer = CompletableDeferred<Boolean>()
+            _approval.value = Approval(evId, call.name, summary, answer)
+            val ok = try { answer.await() } finally { _approval.value = null }
+            if (!ok) {
+                edit(evId) { (it as Event.Tool).copy(status = Status.Denied) }
+                return "The user denied this tool call. Ask them what to do instead, or try another approach."
+            }
+            edit(evId) { (it as Event.Tool).copy(status = Status.Running) }
+        }
+        val result = tools.run(call.name, args)
+        edit(evId) { (it as Event.Tool).copy(status = Status.Done, result = result) }
+        return result
+    }
+
+    private fun summarize(name: String, a: JSONObject): String = when (name) {
+        "run_shell" -> a.optString("command")
+        "write_file" -> "${a.optString("path")} (${a.optString("content").lines().size} lines)\n" + a.optString("content").take(1500)
+        "edit_file" -> "${a.optString("path")}\n- " + a.optString("old_text").take(600).replace("\n", "\n- ") +
+            "\n+ " + a.optString("new_text").take(600).replace("\n", "\n+ ")
+        "search" -> "/${a.optString("pattern")}/ in ${a.optString("path", ".")}"
+        else -> a.optString("path", a.toString())
+    }
+
+    private fun systemPrompt() = """
+        You are a coding agent running on an Android phone inside the PocketCluster app.
+        You work in a workspace folder (the project "$project"); all file paths are relative to it.
+        Tools: list_dir, read_file, write_file, edit_file, search, run_shell.
+        The shell is Android's /system/bin/sh with toybox utilities (ls, cat, grep, sed, find, tar, …);
+        there is no root, no package manager, no compilers, Java or Gradle unless the user installed them.
+        Work step by step: look at the existing files before changing them, prefer edit_file for small
+        changes, keep answers short, and say plainly when something cannot be done on this phone.
+        When the task is done, reply with a brief summary and no tool call.
+    """.trimIndent()
+
+    private fun id() = nextId++
+    private fun add(e: Event) = _events.update { it + e }
+    private fun remove(id: Int) = _events.update { l -> l.filterNot { it.id == id } }
+    private fun edit(id: Int, f: (Event) -> Event) = _events.update { l -> l.map { if (it.id == id) f(it) else it } }
+
+    companion object {
+        const val MAX_STEPS = 30
+    }
+}

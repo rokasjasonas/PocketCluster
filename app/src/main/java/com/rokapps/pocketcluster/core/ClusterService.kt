@@ -17,6 +17,7 @@ import androidx.core.app.ServiceCompat
 import com.rokapps.pocketcluster.MainActivity
 import com.rokapps.pocketcluster.PocketApp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -30,17 +31,16 @@ class ClusterService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var watch: Job? = null
+    private var idleWatch: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        running = true
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Cluster", NotificationManager.IMPORTANCE_LOW))
-        ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, notification("Starting…"),
-            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
-        )
+        goForeground("Starting…")
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketCluster:compute").apply { acquire() }
         @Suppress("DEPRECATION")
@@ -64,12 +64,40 @@ class ClusterService : Service() {
                 }
             }.collect { text -> nm.notify(NOTIFICATION_ID, notification(text)) }
         }
+        // The service decides itself when to stop. Stopping it from outside right after
+        // startForegroundService() — before startForeground() ran — crashes the app.
+        idleWatch = cluster.scope.launch {
+            while (true) {
+                delay(2000)
+                if (!cluster.needsForeground) {
+                    ServiceCompat.stopForeground(this@ClusterService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    break
+                }
+            }
+        }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+    /**
+     * Every startForegroundService() call must be answered with startForeground() within ~5 s,
+     * including calls that reach an already-running service (onCreate is not called again).
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        goForeground("PocketCluster")
+        return START_NOT_STICKY
+    }
+
+    private fun goForeground(text: String) = ServiceCompat.startForeground(
+        this, NOTIFICATION_ID, notification(text),
+        if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
+    )
 
     override fun onDestroy() {
+        running = false
+        // Something started (a download, a role) in the window between the idle check and here.
+        if ((application as PocketApp).cluster.needsForeground) runCatching { sync(this) }
         watch?.cancel()
+        idleWatch?.cancel()
         wakeLock?.takeIf { it.isHeld }?.release()
         wifiLock?.takeIf { it.isHeld }?.release()
         super.onDestroy()
@@ -93,11 +121,17 @@ class ClusterService : Service() {
         private const val CHANNEL = "cluster"
         private const val NOTIFICATION_ID = 1
 
-        /** Starts or stops the service to match whether anything needs to keep running. */
+        @Volatile private var running = false
+
+        /**
+         * Starts the service when something needs to keep running. Never stops it: the service
+         * stops itself once idle (see idleWatch), which avoids the start/stop race.
+         */
         fun sync(ctx: Context) {
             val cluster = (ctx.applicationContext as PocketApp).cluster
-            val intent = Intent(ctx, ClusterService::class.java)
-            if (cluster.needsForeground) ctx.startForegroundServiceCompat(intent) else ctx.stopService(intent)
+            if (cluster.needsForeground && !running) {
+                ctx.startForegroundServiceCompat(Intent(ctx, ClusterService::class.java))
+            }
         }
     }
 }

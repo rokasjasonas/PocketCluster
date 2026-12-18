@@ -70,7 +70,7 @@ fun ClusterScreen(cluster: Cluster) {
             RamLimitSlider(
                 label = "Max RAM this phone lends",
                 limitMb = limit,
-                maxMb = mem.totalMb,
+                maxMb = Planner.usableMb(mem.availMb, false), // slider spans what is actually available
                 autoMb = Planner.usableMb(mem.availMb, false),
             ) { limit = it; cluster.ownLimitMb = it }
             Muted("Applies as a worker and as the coordinator. Coordinators never place more than this here.")
@@ -133,7 +133,7 @@ fun ClusterScreen(cluster: Cluster) {
                     RamLimitSlider(
                         label = "Use at most",
                         limitMb = cap,
-                        maxMb = p.totalMb ?: 16384,
+                        maxMb = Planner.usableMb(p.availMb ?: 0, false),
                         autoMb = Planner.usableMb(p.availMb ?: 0, false),
                     ) { cluster.setPeerCap(p.id, it) }
                 }

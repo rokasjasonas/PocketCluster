@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -83,7 +82,7 @@ fun ChatScreen(cluster: Cluster) {
         }
     }
 
-    Column(Modifier.fillMaxSize().imePadding().padding(12.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Muted(
                 when (val s = state) {
@@ -115,7 +114,9 @@ fun ChatScreen(cluster: Cluster) {
                             if (showThinking) Text(b.thinking.trim(), fontStyle = FontStyle.Italic, color = Color(0xFF8A93B8), style = MaterialTheme.typography.bodySmall)
                             else if (b.text.isEmpty()) Muted("thinking… (${b.thinking.length} chars)")
                         }
-                        if (b.text.isNotEmpty() || b.thinking.isEmpty()) Text(b.text.trim().ifEmpty { "…" })
+                        if (b.text.isNotEmpty() || b.thinking.isEmpty()) {
+                            if (mine || b.text.isBlank()) Text(b.text.trim().ifEmpty { "…" }) else MarkdownText(b.text.trim())
+                        }
                     }
                     if (b.meta.isNotEmpty()) Muted(b.meta)
                 }

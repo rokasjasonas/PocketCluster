@@ -51,6 +51,7 @@ dependencies {
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     testImplementation(libs.junit)
+    testImplementation(libs.orgjson) // real org.json; the android.jar one is a stub in unit tests
 }
 
 android {

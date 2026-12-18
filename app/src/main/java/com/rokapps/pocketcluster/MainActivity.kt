@@ -17,7 +17,7 @@ class MainActivity : ComponentActivity() {
             registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
                 .launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        val cluster = (application as PocketApp).cluster
-        setContent { PocketClusterApp(cluster) }
+        val app = application as PocketApp
+        setContent { PocketClusterApp(app.cluster, app.agent) }
     }
 }

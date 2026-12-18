@@ -40,6 +40,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rokapps.pocketcluster.core.Cluster
+import com.rokapps.pocketcluster.core.agent.Agent
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.OutlinedButton
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToLong
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -55,34 +64,41 @@ private val Colors = darkColorScheme(
 )
 
 private enum class Tab(val label: String, val glyph: String) {
-    Cluster("Cluster", "◎"), Models("Models", "▤"), Server("Server", "⇄"), Chat("Chat", "✎")
+    Cluster("Cluster", "◎"), Models("Models", "▤"), Server("Server", "⇄"), Chat("Chat", "✎"), Agent("Agent", "⌘")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PocketClusterApp(cluster: Cluster) {
+fun PocketClusterApp(cluster: Cluster, agent: Agent) {
     MaterialTheme(colorScheme = Colors) {
         var tab by rememberSaveable { mutableIntStateOf(0) }
+        // The tab bar would otherwise sit between the keyboard and the text field.
+        val imeOpen = WindowInsets.isImeVisible
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+                if (!imeOpen) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
                     Tab.entries.forEachIndexed { i, t ->
                         NavigationBarItem(
                             selected = tab == i,
                             onClick = { tab = i },
                             icon = { Text(t.glyph, fontSize = 20.sp) },
-                            label = { Text(t.label) },
+                            label = { Text(t.label, maxLines = 1) },
                         )
                     }
                 }
             },
         ) { pad ->
-            Box(Modifier.padding(pad).fillMaxSize()) {
+            // consumeWindowInsets: the Scaffold padding already covers the navigation bar, so
+            // imePadding() below only adds what the keyboard covers beyond it. Without this the
+            // prompt field floated a navigation-bar-height above the keyboard.
+            Box(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
                 when (Tab.entries[tab]) {
                     Tab.Cluster -> ClusterScreen(cluster)
                     Tab.Models -> ModelsScreen(cluster)
                     Tab.Server -> ServerScreen(cluster)
                     Tab.Chat -> ChatScreen(cluster)
+                    Tab.Agent -> AgentScreen(cluster, agent)
                 }
             }
         }
@@ -136,26 +152,34 @@ fun mb(v: Long): String = if (v >= 1024) "%.1f GB".format(v / 1024.0) else "$v M
 fun bytes(v: Long): String = mb(v / (1024 * 1024))
 
 /**
- * RAM limit slider in 256 MB steps. The far left is "no limit" (0): the phone lends what the
- * planner thinks is safe from its live free RAM.
+ * RAM limit slider in 256 MB steps. The far RIGHT is "Max available" (stored as 0 = no limit):
+ * the phone lends whatever the planner considers safe from its live free RAM at load time.
+ * Anything left of that is a fixed cap. [autoMb] is what "max available" means right now.
  */
 @Composable
 fun RamLimitSlider(label: String, limitMb: Long, maxMb: Long, autoMb: Long, onChange: (Long) -> Unit) {
     val step = 256L
-    val steps = (maxMb / step).coerceAtLeast(1)
-    var pos by remember(limitMb) { mutableStateOf((limitMb / step).toFloat()) }
-    val shownMb = (pos.toLong() * step)
+    // One extra notch past the largest fixed cap is "max available".
+    val top = (maxOf(maxMb, autoMb, limitMb) / step).coerceAtLeast(1) + 1
+    fun posOf(mb: Long) = if (mb <= 0) top.toFloat() else (mb / step).coerceIn(1, top - 1).toFloat()
+    var pos by remember(limitMb, top) { mutableStateOf(posOf(limitMb)) }
+    val isMax = pos.toLong() >= top
+    val shownMb = pos.toLong() * step
     Column {
-        Text(
-            "$label: " + if (shownMb == 0L) "no limit (≈ ${mb(autoMb)} now)" else mb(shownMb) +
-                if (shownMb > autoMb) " · only ${mb(autoMb)} free now" else "",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(
+                "$label: " + if (isMax) "max available (≈ ${mb(autoMb)} now)" else mb(shownMb) +
+                    if (shownMb > autoMb) " · only ${mb(autoMb)} free now" else "",
+                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(onClick = { pos = top.toFloat(); onChange(0) }, enabled = !isMax) { Text("Max") }
+        }
         androidx.compose.material3.Slider(
             value = pos,
-            onValueChange = { pos = it.roundToLong().toFloat() },
-            onValueChangeFinished = { onChange(pos.toLong() * step) },
-            valueRange = 0f..steps.toFloat(),
+            onValueChange = { pos = it.roundToLong().coerceAtLeast(1).toFloat() },
+            onValueChangeFinished = { onChange(if (pos.toLong() >= top) 0 else pos.toLong() * step) },
+            valueRange = 1f..top.toFloat(),
         )
     }
 }
