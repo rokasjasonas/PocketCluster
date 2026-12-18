@@ -1,0 +1,53 @@
+# PocketCluster — agent notes
+
+Android app that pools several phones into one llama.cpp cluster: workers lend RAM/CPU over
+llama.cpp's RPC backend, one coordinator phone loads the model across all of them and hosts an
+OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, package
+`com.rokapps.pocketcluster`. Sideload-only (no Play constraints assumed).
+
+## Layout
+- `scripts/build-llama.sh` — cross-compiles llama.cpp (tag pinned in `llama.cpp.version`) with the
+  NDK into `app/src/main/jniLibs/<abi>/` (gitignored). Runs automatically as `:app:buildLlama`
+  before `preBuild`; re-runs only when the tag or script changes. Source + build trees live in
+  `~/.cache/pocketcluster/` (shared by all worktrees, ~3 min per ABI cold).
+- `core/Cluster.kt` — roles (Idle / Worker / Coordinator), process orchestration, peer selection.
+- `core/Planner.kt` — memory plan + `--tensor-split` (pure, unit-tested in `PlannerTest`).
+- `core/Discovery.kt` — NSD (`_pocketcluster._tcp.`) + manual peers; polls each peer's status.
+- `core/StatusServer.kt` — worker's `GET /status` JSON (live free RAM) on port 28051.
+- `core/NativeProcess.kt` — runs the executables, PID file to kill strays after a crash.
+- `core/ClusterService.kt` — foreground service (specialUse) + wake lock + Wi-Fi low-latency lock.
+- `core/Models.kt` — GGUF download (resumable) / import into external files `models/`.
+- `ui/` — four tabs: Cluster, Models, Server, Chat.
+
+## How the cluster works (don't break these)
+- Executables ship as `libllama-server.so` / `libggml-rpc-server.so` in jniLibs and are exec'd
+  from `nativeLibraryDir` (W^X: apps targeting 29+ cannot exec files they wrote). Requires
+  `useLegacyPackaging = true` / `extractNativeLibs`. `LD_LIBRARY_PATH`, `HOME`, `LLAMA_CACHE`
+  are set in `NativeBinaries.env` — rpc-server `-c` dies without a writable cache dir.
+- CPU backends are `GGML_BACKEND_DL` + `GGML_CPU_ALL_VARIANTS`: ggml dlopens the best
+  `libggml-cpu-android_armv*.so` from the executable's directory at runtime.
+- The coordinator runs its OWN rpc-server on 127.0.0.1:28053 and lists it first in `--rpc`.
+  With a CPU-only host and `-ngl 999`, llama.cpp would otherwise put every layer on remote RPC
+  devices and leave the coordinator's RAM unused.
+- rpc-server reports TOTAL RAM as free, so `--fit off` and an explicit `--tensor-split` from
+  Planner (based on each phone's `availMem`) are mandatory.
+- llama-server does NOT abort if an `--rpc` endpoint is unreachable; it logs
+  "Failed to connect" and silently loads onto fewer devices. Cluster treats that line as fatal.
+- Ports are deliberately below 32768 (status 28051, worker RPC 28052, local RPC 28053, API 8080):
+  a real Pixel 4 had 50012–50059 (incl. llama.cpp's default 50052) already bound.
+
+## Building (Linux)
+```sh
+export JAVA_HOME=~/.gradle/jdks/eclipse_adoptium-17-amd64-linux.2   # system java is a JRE (no javac)
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+```
+`local.properties` (gitignored) must contain `sdk.dir=/home/rokas/Android/Sdk`; copy it into a
+fresh worktree. Versions come from git tags (`vX.Y.Z`; `-dev` suffix off-tag): tag before a
+release build. Release artifact: debug-signed APK `PocketCluster-<tag>-debug.apk` (arm64-v8a +
+x86_64; x86_64 exists for emulator testing).
+
+## Testing two nodes with one phone
+An x86_64 emulator (AVD `pocketcluster-worker`) can be a worker. Tunnel it to the USB phone:
+`adb -s emulator-5560 forward tcp:28051 tcp:28051` (+28052), then
+`adb -s <phone> reverse tcp:28051 tcp:28051` (+28052), and add peer `127.0.0.1:28051` on the phone.
+NSD auto-discovery can't be tested this way (emulator is NATed) — needs two real phones on Wi-Fi.

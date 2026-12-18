@@ -1,0 +1,156 @@
+package com.rokapps.pocketcluster.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.rokapps.pocketcluster.core.Cluster
+import com.rokapps.pocketcluster.core.DeviceInfo
+import kotlinx.coroutines.delay
+
+@Composable
+fun ServerScreen(cluster: Cluster) {
+    val ctx = LocalContext.current
+    val role by cluster.role.collectAsStateWithLifecycle()
+    val state by cluster.serverState.collectAsStateWithLifecycle()
+    val local by cluster.models.local.collectAsStateWithLifecycle()
+    val peers by cluster.discovery.peers.collectAsStateWithLifecycle()
+    val selected by cluster.selected.collectAsStateWithLifecycle()
+    var modelName by remember { mutableStateOf(cluster.lastModel) }
+    val model = local.firstOrNull { it.name == modelName } ?: local.firstOrNull()
+    var ctxSize by remember { mutableIntStateOf(cluster.contextSize) }
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(3000); tick++ } }
+    // While serving, show the plan the model was loaded with: live free RAM drops once it is loaded.
+    val livePlan = remember(model, peers, selected, ctxSize, tick) { cluster.currentPlan(model) }
+    val plan = (state as? Cluster.ServerState.Ready)?.plan ?: livePlan
+    val idle = role == Cluster.Role.Idle
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Section("Model") {
+            if (local.isEmpty()) Muted("Download a model on the Models tab first.")
+            local.forEach { m ->
+                Row(
+                    Modifier.fillMaxWidth().selectable(selected = m == model, enabled = idle) { modelName = m.name },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = m == model, onClick = null, enabled = idle)
+                    Text(m.name, Modifier.weight(1f).padding(start = 8.dp))
+                    Muted(bytes(m.sizeBytes))
+                }
+            }
+            OutlinedTextField(
+                value = ctxSize.toString(),
+                onValueChange = { v -> v.toIntOrNull()?.let { ctxSize = it.coerceIn(512, 131072); cluster.contextSize = ctxSize } },
+                label = { Text("Context size (tokens)") }, singleLine = true, enabled = idle,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+        }
+
+        if (plan != null) Section("Memory plan") {
+            plan.shares.forEach { s ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(s.device.label)
+                        Muted("${s.device.endpoint} · lends ${mb(s.usableMb)}")
+                    }
+                    Text("${(s.fraction * 100).toInt()}% · ${mb(plan.loadMb(s))}")
+                }
+                LinearProgressIndicator(
+                    progress = { (plan.loadMb(s).toFloat() / s.usableMb.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            val missing = selected.size - (plan.shares.size - 1)
+            if (state !is Cluster.ServerState.Ready && missing > 0) {
+                Muted("$missing ticked phone(s) are offline or not running as workers and are left out.")
+            }
+            Text(
+                "Needs ≈ ${mb(plan.neededMb)} (model ${mb(plan.modelMb)} + context ${mb(plan.kvMb)}) · pool lends ${mb(plan.usableMb)}",
+                color = if (plan.fits) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+            if (!plan.fits) Muted("Add workers on the Cluster tab, lower the context, or pick a smaller model.")
+        }
+
+        Section("AI server") {
+            when (val s = state) {
+                is Cluster.ServerState.Loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.padding(end = 12.dp))
+                    Text(s.step)
+                }
+                is Cluster.ServerState.Ready -> {
+                    Text("Serving ${s.model}", color = MaterialTheme.colorScheme.primary)
+                    Muted("OpenAI-compatible endpoint, reachable by any device on the network:")
+                    DeviceInfo.addresses().forEach { a ->
+                        val url = "http://${a.ip}:${cluster.serverPort}/v1"
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(url, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { copy(ctx, url) }) { Text("Copy") }
+                        }
+                        Muted(a.label)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("API key: ${cluster.apiKey}", fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { copy(ctx, cluster.apiKey) }) { Text("Copy") }
+                    }
+                }
+                is Cluster.ServerState.Failed -> Text(s.reason, color = MaterialTheme.colorScheme.error)
+                Cluster.ServerState.Off -> Muted(
+                    if (role == Cluster.Role.Worker) "This phone is running as a worker. Stop it on the Cluster tab to coordinate."
+                    else "Starting loads the model across this phone and the ticked workers, then serves it on port ${cluster.serverPort}."
+                )
+            }
+            if (role == Cluster.Role.Coordinator) {
+                OutlinedButton(onClick = { cluster.stopServer() }) { Text("Stop server") }
+            } else {
+                Button(onClick = { model?.let(cluster::startServer) }, enabled = idle && model != null && plan?.fits == true) {
+                    Text("Start server")
+                }
+            }
+            LogView(cluster.server.log, "llama-server log")
+            LogView(cluster.localRpc.log, "Local worker log")
+        }
+    }
+}
+
+private fun copy(ctx: Context, text: String) {
+    ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("PocketCluster", text))
+    Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+}
+

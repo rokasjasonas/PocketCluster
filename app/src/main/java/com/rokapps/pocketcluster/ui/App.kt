@@ -1,0 +1,135 @@
+package com.rokapps.pocketcluster.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.rokapps.pocketcluster.core.Cluster
+import kotlinx.coroutines.flow.StateFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+private val Colors = darkColorScheme(
+    primary = Color(0xFF7FDBCA),
+    secondary = Color(0xFF82AAFF),
+    tertiary = Color(0xFFFFCB6B),
+    background = Color(0xFF0F1226),
+    surface = Color(0xFF0F1226),
+    surfaceVariant = Color(0xFF1B1F3B),
+    error = Color(0xFFFF6E6E),
+)
+
+private enum class Tab(val label: String, val glyph: String) {
+    Cluster("Cluster", "◎"), Models("Models", "▤"), Server("Server", "⇄"), Chat("Chat", "✎")
+}
+
+@Composable
+fun PocketClusterApp(cluster: Cluster) {
+    MaterialTheme(colorScheme = Colors) {
+        var tab by rememberSaveable { mutableIntStateOf(0) }
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+                    Tab.entries.forEachIndexed { i, t ->
+                        NavigationBarItem(
+                            selected = tab == i,
+                            onClick = { tab = i },
+                            icon = { Text(t.glyph, fontSize = 20.sp) },
+                            label = { Text(t.label) },
+                        )
+                    }
+                }
+            },
+        ) { pad ->
+            Box(Modifier.padding(pad).fillMaxSize()) {
+                when (Tab.entries[tab]) {
+                    Tab.Cluster -> ClusterScreen(cluster)
+                    Tab.Models -> ModelsScreen(cluster)
+                    Tab.Server -> ServerScreen(cluster)
+                    Tab.Chat -> ChatScreen(cluster)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Section(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            content()
+        }
+    }
+}
+
+@Composable
+fun Muted(text: String, modifier: Modifier = Modifier) =
+    Text(text, modifier = modifier, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA3C7))
+
+/** Collapsible tail of a process log. */
+@Composable
+fun LogView(log: StateFlow<List<String>>, title: String = "Log") {
+    val lines by log.collectAsStateWithLifecycle()
+    var open by remember { mutableStateOf(false) }
+    Column {
+        TextButton(onClick = { open = !open }) { Text((if (open) "▾ " else "▸ ") + "$title (${lines.size} lines)") }
+        if (open) {
+            val state = rememberLazyListState()
+            LaunchedEffect(lines.size) { if (lines.isNotEmpty()) state.scrollToItem(lines.lastIndex) }
+            LazyColumn(
+                state = state,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                    .background(Color(0xFF070914), RoundedCornerShape(8.dp)).padding(8.dp),
+            ) {
+                items(lines) { l ->
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        Text(l, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color(0xFFC8D0F0), softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun mb(v: Long): String = if (v >= 1024) "%.1f GB".format(v / 1024.0) else "$v MB"
+fun bytes(v: Long): String = mb(v / (1024 * 1024))
