@@ -122,3 +122,53 @@ Exynos devices, and any model large enough to *need* the split.
 
 ### Blog angle
 "Testing a phone cluster with one phone and an emulator."
+
+## 23:45 — RAM limits per worker + Hugging Face model browser (v0.2.0)
+
+**Tags:** android, llama.cpp, huggingface, ux
+
+Two requested features. **RAM limiter**: every phone sets "Max RAM this phone lends" and
+reports it in `/status` as `limitMb`. The coordinator can additionally cap each worker. The
+planner uses `min(auto-usable, owner limit, coordinator cap)` to compute `--tensor-split`.
+**Model downloader**: search the Hugging Face Hub for GGUF repos, expand a repo to see each
+quantisation with its size, a "fits / needs more phones" badge against the live pool, and Get.
+
+### Solution
+- Hub API used (no auth):
+  `GET /api/models?search=<q>&filter=gguf&sort=downloads&direction=-1&limit=30` and
+  `GET /api/models/<repo>/tree/main?recursive=true`. Size is under `lfs.size` (fallback `size`).
+  Download URL: `https://huggingface.co/<repo>/resolve/main/<path>` (307 redirect to the CDN).
+- Split GGUFs (`name-00001-of-00003.gguf`, often in per-quant subfolders) are grouped into one
+  variant and downloaded part by part into one flat folder. llama-server is given part 1 and finds
+  the rest by name.
+
+### Verification (Pixel 4 coordinator + emulator worker over adb tunnels)
+- Worker limit 1.0 GB → the worker's share dropped from 65% to 37% of Qwen3-0.6B. With the
+  coordinator cap at 512 MB as well, the plan used 512 MB (the stricter limit). The worker's free
+  RAM then fell by **290 MB against a planned 312 MB**.
+- Split loading: `llama-gguf-split --split --split-max-size 350M` (the arm64 build from the
+  llama.cpp build tree, run on the phone) produced 2 parts. The app listed them as one 609 MB
+  model, served it across both nodes and answered at 10.9 tok/s.
+- HF browser: searched `Qwen3-0.6B`, expanded `unsloth/Qwen3-0.6B-GGUF`, downloaded
+  `UD-IQ1_S` (204 MB) with live progress.
+
+### What didn't work / gotchas
+- The first variant list for `unsloth/Qwen3.8-27B-GGUF` showed a "Q4_0 · 1.3 GB" entry. It was
+  `MTP/mtp-Qwen3.8-27B-Q4_0.gguf`, a multi-token-prediction draft head, not a model. Filter out
+  `mmproj*`, `imatrix*`, `mtp-*` / `MTP/` and `*-draft*`. Labels now show the filename under the quant tag.
+- A stray automation tap deleted a model instantly. Delete now asks first (and says how much it frees).
+- The IME stayed open after Search, so the results were hidden behind the keyboard. Search now hides it.
+- Downloads completing called `ClusterService.sync()` from *inside* the coroutine, while the
+  job was still active, so the foreground service never stopped. Fixed with
+  `job.invokeOnCompletion { onDone() }`.
+- Kotlin: a `Device.usableMb` property next to `Planner.usableMb()` made the type checker
+  recurse ("Type checking has run into a recursive problem"). Fixed with explicit types and
+  `Planner.usableMb(...)`.
+
+### Media & examples
+- `assets/2026-12-18-ram-limit-worker-cap.png`: worker row shows "owner limit 1.0 GB · your cap 512 MB" with the cap slider.
+- `assets/2026-12-18-hf-browser-variants.png`: quantisation list with sizes and fit badges (from before the MTP filter).
+- `assets/2026-12-18-hf-download-progress.png`: download in progress with Pause.
+
+### Blog angle
+"A model store for a phone cluster: what 'will it fit?' means when the RAM is spread over five devices."

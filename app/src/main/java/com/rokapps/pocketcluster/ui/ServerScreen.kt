@@ -88,7 +88,7 @@ fun ServerScreen(cluster: Cluster) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(s.device.label)
-                        Muted("${s.device.endpoint} · lends ${mb(s.usableMb)}")
+                        Muted("${s.device.endpoint} · lends ${mb(s.usableMb)}" + if (s.device.limited) " (RAM limit)" else "")
                     }
                     Text("${(s.fraction * 100).toInt()}% · ${mb(plan.loadMb(s))}")
                 }

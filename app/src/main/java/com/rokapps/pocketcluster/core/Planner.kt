@@ -14,7 +14,21 @@ package com.rokapps.pocketcluster.core
  */
 object Planner {
 
-    data class Device(val label: String, val endpoint: String, val availMb: Long, val isLocal: Boolean)
+    /**
+     * [limitMb] is a RAM limit in MB (0 = none): the lower of the limit the phone's owner set on
+     * the phone itself and the cap the coordinator set for that worker.
+     */
+    data class Device(
+        val label: String,
+        val endpoint: String,
+        val availMb: Long,
+        val isLocal: Boolean,
+        val limitMb: Long = 0,
+    ) {
+        val autoUsableMb: Long get() = Planner.usableMb(availMb, isLocal)
+        val usableMb: Long get() = if (limitMb > 0) minOf(autoUsableMb, limitMb) else autoUsableMb
+        val limited: Boolean get() = limitMb in 1 until autoUsableMb
+    }
 
     data class Share(val device: Device, val usableMb: Long, val fraction: Double)
 
@@ -41,11 +55,14 @@ object Planner {
         return (availMb * 0.85 - reserve).toLong().coerceAtLeast(0)
     }
 
+    /** Smallest positive limit, or 0 when neither side set one. */
+    fun combineLimits(vararg limits: Long): Long = limits.filter { it > 0 }.minOrNull() ?: 0
+
     /** Rough KV-cache size: ~0.1 MB per context token holds for Qwen3 0.6B…30B-A3B at f16. */
     fun kvMb(ctx: Int): Long = (ctx * 0.1).toLong()
 
     fun plan(devices: List<Device>, modelBytes: Long, ctx: Int): Plan {
-        val usable = devices.map { it to usableMb(it.availMb, it.isLocal) }.filter { it.second > 0 }
+        val usable = devices.map { it to it.usableMb }.filter { it.second > 0 }
         val total = usable.sumOf { it.second }
         val shares = usable.map { (d, mb) -> Share(d, mb, if (total > 0) mb.toDouble() / total else 0.0) }
         return Plan(shares, modelBytes / (1024 * 1024), kvMb(ctx), total)

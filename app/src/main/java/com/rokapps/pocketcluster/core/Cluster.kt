@@ -78,6 +78,23 @@ class Cluster(private val ctx: Context) {
         get() = prefs.getInt("ctx", 4096)
         set(v) = prefs.edit().putInt("ctx", v).apply()
 
+    /** RAM this phone lends at most, as worker or coordinator (0 = automatic). */
+    var ownLimitMb: Long
+        get() = prefs.getLong("limitMb", 0)
+        set(v) = prefs.edit().putLong("limitMb", v.coerceAtLeast(0)).apply()
+
+    /** Coordinator-side caps per worker id (0/absent = none). */
+    private val _caps = MutableStateFlow(
+        prefs.all.filterKeys { it.startsWith("cap:") }
+            .mapNotNull { (k, v) -> (v as? Long)?.let { k.removePrefix("cap:") to it } }.toMap()
+    )
+    val caps: StateFlow<Map<String, Long>> = _caps.asStateFlow()
+
+    fun setPeerCap(id: String, mb: Long) {
+        if (mb > 0) prefs.edit().putLong("cap:$id", mb).apply() else prefs.edit().remove("cap:$id").apply()
+        _caps.update { if (mb > 0) it + (id to mb) else it - id }
+    }
+
     var lastModel: String?
         get() = prefs.getString("model", null)
         set(v) = prefs.edit().putString("model", v).apply()
@@ -157,8 +174,8 @@ class Cluster(private val ctx: Context) {
 
     // ---------------- models ----------------
 
-    fun downloadModel(url: String) {
-        models.download(url) { ClusterService.sync(ctx) }
+    fun downloadModel(urls: List<String>, expectedBytes: Long = 0) {
+        models.download(urls, expectedBytes) { ClusterService.sync(ctx) }
         ClusterService.sync(ctx)
     }
 
@@ -169,14 +186,17 @@ class Cluster(private val ctx: Context) {
 
     fun selectedPeers(): List<Peer> = discovery.peers.value.values.filter { it.id in _selected.value }
 
-    fun currentPlan(model: LocalModel?): Planner.Plan? {
-        model ?: return null
+    fun currentPlan(model: LocalModel?): Planner.Plan? = model?.let { planFor(it.sizeBytes) }
+
+    fun planFor(modelBytes: Long): Planner.Plan {
         val mem = DeviceInfo.memory(ctx)
-        val devices = listOf(Planner.Device("$deviceName (this phone)", "127.0.0.1:$LOCAL_RPC_PORT", mem.availMb, true)) +
-            selectedPeers().filter { it.online && it.isWorker }.map {
-                Planner.Device(it.name, it.rpcEndpoint, it.availMb ?: 0, false)
-            }
-        return Planner.plan(devices, model.sizeBytes, contextSize)
+        val devices = listOf(
+            Planner.Device("$deviceName (this phone)", "127.0.0.1:$LOCAL_RPC_PORT", mem.availMb, true, ownLimitMb)
+        ) + selectedPeers().filter { it.online && it.isWorker }.map {
+            Planner.Device(it.name, it.rpcEndpoint, it.availMb ?: 0, false,
+                Planner.combineLimits(it.limitMb, _caps.value[it.id] ?: 0))
+        }
+        return Planner.plan(devices, modelBytes, contextSize)
     }
 
     // ---------------- coordinator ----------------
@@ -294,6 +314,7 @@ class Cluster(private val ctx: Context) {
         put("abi", DeviceInfo.abi())
         put("soc", DeviceInfo.soc())
         put("clients", _workerClients.value)
+        put("limitMb", ownLimitMb)
     }
 
     val needsForeground get() = _role.value != Role.Idle || models.busy

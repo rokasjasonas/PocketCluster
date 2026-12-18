@@ -38,4 +38,23 @@ class PlannerTest {
         val plan = Planner.plan(listOf(local(4000), worker(1, 200)), gb, 2048)
         assertEquals(1, plan.shares.size)
     }
+
+    @Test fun `a RAM limit caps a phone's share`() {
+        val capped = Planner.Device("w1", "10.0.0.1:28052", 8000, isLocal = false, limitMb = 1000)
+        val plan = Planner.plan(listOf(local(4000), capped), gb, 2048)
+        assertEquals(1000, plan.shares[1].usableMb)
+        assertTrue(capped.limited)
+    }
+
+    @Test fun `a limit above what the phone can lend changes nothing`() {
+        val d = Planner.Device("w1", "x", 4000, isLocal = false, limitMb = 100_000)
+        assertEquals(Planner.usableMb(4000, false), d.usableMb)
+        assertFalse(d.limited)
+    }
+
+    @Test fun `the stricter of owner limit and coordinator cap wins`() {
+        assertEquals(1500, Planner.combineLimits(2000, 1500))
+        assertEquals(2000, Planner.combineLimits(2000, 0))
+        assertEquals(0, Planner.combineLimits(0, 0))
+    }
 }

@@ -16,7 +16,9 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
 - `core/StatusServer.kt` — worker's `GET /status` JSON (live free RAM) on port 28051.
 - `core/NativeProcess.kt` — runs the executables, PID file to kill strays after a crash.
 - `core/ClusterService.kt` — foreground service (specialUse) + wake lock + Wi-Fi low-latency lock.
-- `core/Models.kt` — GGUF download (resumable) / import into external files `models/`.
+- `core/Models.kt` — GGUF download (resumable, multi-part) / import into external files `models/`.
+- `core/HuggingFace.kt` — Hub search (`/api/models?filter=gguf`) + repo tree → downloadable
+  variants; `GgufFiles` handles split naming (`-00001-of-0000N.gguf`).
 - `ui/` — four tabs: Cluster, Models, Server, Chat.
 
 ## How the cluster works (don't break these)
@@ -33,6 +35,12 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
   Planner (based on each phone's `availMem`) are mandatory.
 - llama-server does NOT abort if an `--rpc` endpoint is unreachable; it logs
   "Failed to connect" and silently loads onto fewer devices. Cluster treats that line as fatal.
+- RAM limits: each phone's owner sets "Max RAM this phone lends" (`Cluster.ownLimitMb`, reported
+  as `limitMb` in `/status`); the coordinator can further cap each worker (`Cluster.setPeerCap`).
+  `Planner.combineLimits` takes the stricter. Enforcement is via the plan/`--tensor-split` only —
+  rpc-server itself has no memory flag, so a non-PocketCluster coordinator could ignore it.
+- Split GGUFs: all parts are downloaded flat into `models/`; llama-server gets part 1 and finds the
+  rest by name. `LocalModel` groups parts; incomplete sets are flagged.
 - Ports are deliberately below 32768 (status 28051, worker RPC 28052, local RPC 28053, API 8080):
   a real Pixel 4 had 50012–50059 (incl. llama.cpp's default 50052) already bound.
 
@@ -47,7 +55,10 @@ release build. Release artifact: debug-signed APK `PocketCluster-<tag>-debug.apk
 x86_64; x86_64 exists for emulator testing).
 
 ## Testing two nodes with one phone
-An x86_64 emulator (AVD `pocketcluster-worker`) can be a worker. Tunnel it to the USB phone:
+An x86_64 emulator (AVD `pocketcluster-worker`) can be a worker. Boot it with BOTH
+`ANDROID_SDK_ROOT=~/Android/Sdk ANDROID_HOME=~/Android/Sdk` (the env's ANDROID_HOME points at
+/opt/android-sdk, which has no system images): `emulator -avd pocketcluster-worker -no-window
+-no-audio -no-snapshot -gpu swiftshader_indirect -port 5560`. Tunnel it to the USB phone:
 `adb -s emulator-5560 forward tcp:28051 tcp:28051` (+28052), then
 `adb -s <phone> reverse tcp:28051 tcp:28051` (+28052), and add peer `127.0.0.1:28051` on the phone.
 NSD auto-discovery can't be tested this way (emulator is NATed) — needs two real phones on Wi-Fi.

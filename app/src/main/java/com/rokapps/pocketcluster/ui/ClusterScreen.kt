@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rokapps.pocketcluster.core.Cluster
 import com.rokapps.pocketcluster.core.DeviceInfo
+import com.rokapps.pocketcluster.core.Planner
 import kotlinx.coroutines.delay
 
 @SuppressLint("BatteryLife")
@@ -46,6 +47,7 @@ fun ClusterScreen(cluster: Cluster) {
     val peers by cluster.discovery.peers.collectAsStateWithLifecycle()
     val selected by cluster.selected.collectAsStateWithLifecycle()
     val clients by cluster.workerClients.collectAsStateWithLifecycle()
+    val caps by cluster.caps.collectAsStateWithLifecycle()
     var mem by remember { mutableStateOf(DeviceInfo.memory(ctx)) }
     var cacheBytes by remember { mutableLongStateOf(cluster.workerCacheBytes()) }
     LaunchedEffect(Unit) {
@@ -64,7 +66,14 @@ fun ClusterScreen(cluster: Cluster) {
                 enabled = role == Cluster.Role.Idle, modifier = Modifier.fillMaxWidth(),
             )
             Muted("${DeviceInfo.soc()} · ${DeviceInfo.abi()} · RAM ${mb(mem.availMb)} free of ${mb(mem.totalMb)}")
-            Muted("Can lend ≈ ${mb(com.rokapps.pocketcluster.core.Planner.usableMb(mem.availMb, false))} as a worker")
+            var limit by remember { mutableLongStateOf(cluster.ownLimitMb) }
+            RamLimitSlider(
+                label = "Max RAM this phone lends",
+                limitMb = limit,
+                maxMb = mem.totalMb,
+                autoMb = Planner.usableMb(mem.availMb, false),
+            ) { limit = it; cluster.ownLimitMb = it }
+            Muted("Applies as a worker and as the coordinator. Coordinators never place more than this here.")
             DeviceInfo.addresses().forEach { Muted("${it.label}: ${it.ip}") }
             val pm = ctx.getSystemService(PowerManager::class.java)
             if (!pm.isIgnoringBatteryOptimizations(ctx.packageName)) {
@@ -97,18 +106,35 @@ fun ClusterScreen(cluster: Cluster) {
             Muted("Tick the workers the coordinator should use. Phones on the same Wi-Fi appear automatically.")
             if (peers.isEmpty()) Muted("None found yet. Start PocketCluster as a worker on another phone.")
             peers.values.sortedBy { it.name }.forEach { p ->
+                var editing by remember(p.id) { mutableStateOf(false) }
+                val cap = caps[p.id] ?: 0L
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = p.id in selected, onCheckedChange = { cluster.toggleSelected(p.id) })
                     Column(Modifier.weight(1f)) {
                         Text(p.name)
+                        val device = Planner.Device(p.name, p.rpcEndpoint, p.availMb ?: 0, false, Planner.combineLimits(p.limitMb, cap))
                         val state = when {
                             !p.online -> "offline"
-                            p.isWorker -> "worker · ${mb(p.availMb ?: 0)} free · lends ≈ ${mb(com.rokapps.pocketcluster.core.Planner.usableMb(p.availMb ?: 0, false))}"
+                            p.isWorker -> "worker · ${mb(p.availMb ?: 0)} free · lends ≈ ${mb(device.usableMb)}"
                             else -> p.role ?: "?"
                         }
                         Muted("${p.host} · $state" + (p.soc?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""))
+                        val limits = listOfNotNull(
+                            p.limitMb.takeIf { it > 0 }?.let { "owner limit ${mb(it)}" },
+                            cap.takeIf { it > 0 }?.let { "your cap ${mb(it)}" },
+                        )
+                        if (limits.isNotEmpty()) Muted(limits.joinToString(" · "))
                     }
+                    TextButton(onClick = { editing = !editing }) { Text(if (editing) "Done" else "Limit") }
                     if (p.manual) TextButton(onClick = { cluster.removeManualPeer(p) }) { Text("✕") }
+                }
+                if (editing) {
+                    RamLimitSlider(
+                        label = "Use at most",
+                        limitMb = cap,
+                        maxMb = p.totalMb ?: 16384,
+                        autoMb = Planner.usableMb(p.availMb ?: 0, false),
+                    ) { cluster.setPeerCap(p.id, it) }
                 }
             }
             var addr by remember { mutableStateOf("") }

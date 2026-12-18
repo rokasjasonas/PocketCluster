@@ -31,6 +31,8 @@ data class Peer(
     val totalMb: Long? = null,
     val role: String? = null,
     val soc: String? = null,
+    /** RAM limit the phone's owner set on that phone (0 = none). */
+    val limitMb: Long = 0,
     val online: Boolean = false,
     val manual: Boolean = false,
 ) {
@@ -151,6 +153,7 @@ class Discovery(private val ctx: Context, private val scope: CoroutineScope) {
                 totalMb = s.optLong("totalMb"),
                 role = s.optString("role"),
                 soc = s.optString("soc"),
+                limitMb = s.optLong("limitMb", 0),
                 online = true,
             ))
         }

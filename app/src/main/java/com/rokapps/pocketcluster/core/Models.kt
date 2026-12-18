@@ -21,9 +21,12 @@ data class ModelPreset(val title: String, val url: String, val sizeMb: Long, val
     val fileName get() = url.substringAfterLast('/').substringBefore('?')
 }
 
-data class LocalModel(val file: File) {
-    val name: String get() = file.name
-    val sizeBytes: Long get() = file.length()
+/** A model on disk: one .gguf, or all parts of a split set (llama.cpp is given part 1). */
+data class LocalModel(val parts: List<File>) {
+    val file: File get() = parts.first()
+    val name: String get() = GgufFiles.displayName(file.name)
+    val sizeBytes: Long get() = parts.sumOf { it.length() }
+    val complete: Boolean get() = GgufFiles.expectedParts(file.name)?.let { it == parts.size } ?: true
 }
 
 data class Transfer(val name: String, val doneBytes: Long, val totalBytes: Long, val error: String? = null) {
@@ -45,39 +48,65 @@ class Models(private val ctx: Context, private val scope: CoroutineScope) {
 
     fun rescan() { _local.value = scan() }
 
-    private fun scan() = dir.listFiles { f -> f.isFile && f.name.endsWith(".gguf") }
-        .orEmpty().sortedBy { it.length() }.map { LocalModel(it) }
+    private fun scan(): List<LocalModel> =
+        dir.listFiles { f -> f.isFile && f.name.endsWith(".gguf") }.orEmpty()
+            .groupBy { GgufFiles.groupKey(it.name) }
+            .map { (_, files) -> LocalModel(files.sortedBy { GgufFiles.partIndex(it.name) ?: 0 }) }
+            .filter { GgufFiles.partIndex(it.file.name) in setOf(null, 1) }
+            .sortedBy { it.sizeBytes }
 
-    fun delete(m: LocalModel) { m.file.delete(); rescan() }
+    fun delete(m: LocalModel) {
+        m.parts.forEach { it.delete() }
+        rescan()
+    }
 
-    /** Resumable download into models/<name>.part, renamed when complete. */
-    fun download(url: String, onDone: () -> Unit = {}) {
-        val name = url.substringAfterLast('/').substringBefore('?').ifBlank { "model.gguf" }
-        if (jobs[name]?.isActive == true) return
-        jobs[name] = scope.launch(Dispatchers.IO) {
-            val part = File(dir, "$name.part")
+    fun isDownloading(name: String) = jobs[name]?.isActive == true
+
+    /**
+     * Downloads one model — a single URL, or every part of a split set — in order, each part
+     * resumable via a .part file. [expectedBytes] (sum of parts) makes the progress bar honest
+     * before later parts have reported their size.
+     */
+    fun download(urls: List<String>, expectedBytes: Long = 0, onDone: () -> Unit = {}) {
+        require(urls.isNotEmpty())
+        val names = urls.map { it.substringAfterLast('/').substringBefore('?').ifBlank { "model.gguf" } }
+        val key = GgufFiles.displayName(names.first())
+        if (isDownloading(key)) return
+        jobs[key] = scope.launch(Dispatchers.IO) {
+            var doneBefore = 0L
+            var total = expectedBytes
             try {
-                var have = if (part.exists()) part.length() else 0L
-                val c = (URL(url).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = true
-                    connectTimeout = 15000
-                    readTimeout = 30000
-                    if (have > 0) setRequestProperty("Range", "bytes=$have-")
+                for ((url, name) in urls.zip(names)) {
+                    val target = File(dir, name)
+                    if (target.exists()) { doneBefore += target.length(); continue }
+                    val part = File(dir, "$name.part")
+                    var have = if (part.exists()) part.length() else 0L
+                    val c = (URL(url).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = true
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        if (have > 0) setRequestProperty("Range", "bytes=$have-")
+                    }
+                    val code = c.responseCode
+                    when (code) {
+                        200 -> have = 0 // server ignored Range
+                        206 -> {}
+                        401, 403 -> error("HTTP $code — gated or private model (needs a Hugging Face login)")
+                        else -> error("HTTP $code")
+                    }
+                    if (expectedBytes <= 0) total = maxOf(total, doneBefore + have + c.contentLengthLong.coerceAtLeast(0))
+                    c.inputStream.use { input -> copy(input, part, append = have > 0, key, doneBefore, have, total) }
+                    if (!isActive) return@launch
+                    part.renameTo(target)
+                    doneBefore += target.length()
                 }
-                val code = c.responseCode
-                if (code == 200) have = 0 // server ignored Range
-                else if (code != 206) error("HTTP $code")
-                val total = have + c.contentLengthLong.coerceAtLeast(0)
-                c.inputStream.use { input -> copy(input, part, append = have > 0, name, have, total) }
-                if (!isActive) return@launch
-                part.renameTo(File(dir, name))
-                _transfers.update { it - name }
+                _transfers.update { it - key }
                 rescan()
-                onDone()
             } catch (e: Exception) {
-                _transfers.update { it + (name to Transfer(name, part.length(), it[name]?.totalBytes ?: 0, e.message ?: e.javaClass.simpleName)) }
+                if (!isActive) return@launch
+                _transfers.update { it + (key to Transfer(key, it[key]?.doneBytes ?: doneBefore, total, e.message ?: e.javaClass.simpleName)) }
             }
-        }
+        }.also { it.invokeOnCompletion { onDone() } }
     }
 
     fun import(uri: Uri, onDone: () -> Unit = {}) {
@@ -86,16 +115,15 @@ class Models(private val ctx: Context, private val scope: CoroutineScope) {
         jobs[name] = scope.launch(Dispatchers.IO) {
             val part = File(dir, "$name.part")
             try {
-                ctx.contentResolver.openInputStream(uri)!!.use { copy(it, part, append = false, name, 0, size) }
+                ctx.contentResolver.openInputStream(uri)!!.use { copy(it, part, append = false, name, 0, 0, size) }
                 part.renameTo(File(dir, name))
                 _transfers.update { it - name }
                 rescan()
-                onDone()
             } catch (e: Exception) {
                 part.delete()
                 _transfers.update { it + (name to Transfer(name, 0, size, e.message ?: e.javaClass.simpleName)) }
             }
-        }
+        }.also { it.invokeOnCompletion { onDone() } }
     }
 
     fun cancel(name: String) {
@@ -103,7 +131,9 @@ class Models(private val ctx: Context, private val scope: CoroutineScope) {
         _transfers.update { it - name }
     }
 
-    private fun CoroutineScope.copy(input: InputStream, out: File, append: Boolean, name: String, start: Long, total: Long) {
+    private fun CoroutineScope.copy(
+        input: InputStream, out: File, append: Boolean, key: String, before: Long, start: Long, total: Long,
+    ) {
         var done = start
         var lastPublish = 0L
         java.io.FileOutputStream(out, append).use { os ->
@@ -116,7 +146,7 @@ class Models(private val ctx: Context, private val scope: CoroutineScope) {
                 val now = System.currentTimeMillis()
                 if (now - lastPublish > 250) {
                     lastPublish = now
-                    _transfers.update { it + (name to Transfer(name, done, total)) }
+                    _transfers.update { it + (key to Transfer(key, before + done, total)) }
                 }
             }
         }

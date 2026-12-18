@@ -2,6 +2,7 @@ package com.rokapps.pocketcluster.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,8 +10,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -18,16 +24,27 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rokapps.pocketcluster.core.Cluster
+import com.rokapps.pocketcluster.core.HuggingFace
 import com.rokapps.pocketcluster.core.Models
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun ModelsScreen(cluster: Cluster) {
@@ -44,31 +61,49 @@ fun ModelsScreen(cluster: Cluster) {
     ) {
         Muted("Models are needed only on the coordinator phone. Workers receive their slice over the network and cache it.")
 
+        var pendingDelete by remember { mutableStateOf<com.rokapps.pocketcluster.core.LocalModel?>(null) }
+        pendingDelete?.let { m ->
+            AlertDialog(
+                onDismissRequest = { pendingDelete = null },
+                title = { Text("Delete ${m.name}?") },
+                text = { Text("Frees ${bytes(m.sizeBytes)}. You would have to download it again.") },
+                confirmButton = { TextButton(onClick = { models.delete(m); pendingDelete = null }) { Text("Delete") } },
+                dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Keep") } },
+            )
+        }
+
         Section("On this phone") {
-            if (local.isEmpty()) Muted("No models yet. Download one below.")
+            if (local.isEmpty()) Muted("No models yet. Find one below.")
             local.forEach { m ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(m.name)
-                        Muted(bytes(m.sizeBytes))
+                        Muted(
+                            bytes(m.sizeBytes) + (if (m.parts.size > 1) " · ${m.parts.size} parts" else "") +
+                                (if (!m.complete) " · incomplete" else "")
+                        )
                     }
-                    TextButton(onClick = { models.delete(m) }) { Text("Delete") }
+                    TextButton(onClick = { pendingDelete = m }) { Text("Delete") }
                 }
             }
         }
 
-        if (transfers.isNotEmpty()) Section("Transfers") {
+        if (transfers.isNotEmpty()) Section("Downloads") {
             transfers.values.forEach { t ->
                 Text(t.name)
                 LinearProgressIndicator(progress = { t.fraction }, modifier = Modifier.fillMaxWidth())
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Muted("${bytes(t.doneBytes)} / ${bytes(t.totalBytes)}" + (t.error?.let { " · failed: $it" } ?: ""), Modifier.weight(1f))
-                    TextButton(onClick = { models.cancel(t.name) }) { Text(if (t.error != null) "Dismiss" else "Cancel") }
+                    if (t.error != null) TextButton(onClick = { models.cancel(t.name) }) { Text("Dismiss") }
+                    else TextButton(onClick = { models.cancel(t.name) }) { Text("Pause") }
                 }
             }
+            Muted("Paused or failed downloads resume where they stopped when started again.")
         }
 
-        Section("Download") {
+        HuggingFaceBrowser(cluster)
+
+        Section("Quick picks") {
             Models.presets.forEach { p ->
                 val have = local.any { it.name == p.fileName }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -76,24 +111,135 @@ fun ModelsScreen(cluster: Cluster) {
                         Text(p.title)
                         Muted("${mb(p.sizeMb)} · ${p.note}")
                     }
-                    if (have) Muted("✓ downloaded")
-                    else OutlinedButton(onClick = { cluster.downloadModel(p.url) }, enabled = p.fileName !in transfers) {
-                        Text("Get")
-                    }
+                    if (have) Muted("✓ on phone")
+                    else OutlinedButton(
+                        onClick = { cluster.downloadModel(listOf(p.url), p.sizeMb * 1024 * 1024) },
+                        enabled = !models.isDownloading(p.fileName),
+                    ) { Text("Get") }
                 }
             }
+        }
+
+        Section("Other sources") {
             var url by remember { mutableStateOf("") }
             OutlinedTextField(
                 value = url, onValueChange = { url = it }, singleLine = true,
-                label = { Text("Any .gguf URL (Hugging Face …/resolve/main/…)") }, modifier = Modifier.fillMaxWidth(),
+                label = { Text("Direct .gguf URL") }, modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { cluster.downloadModel(url.trim()); url = "" }, enabled = url.trim().startsWith("http")) { Text("Download URL") }
+                Button(onClick = { cluster.downloadModel(listOf(url.trim())); url = "" }, enabled = url.trim().startsWith("http")) { Text("Download URL") }
                 OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import file") }
             }
-            Muted("Multi-part GGUFs (…-00001-of-0000N.gguf) are not supported yet; use single-file quantisations.", )
         }
         Muted("Stored in ${models.dir.path}", Modifier.padding(top = 4.dp))
-        Text(" ", style = MaterialTheme.typography.bodySmall)
     }
+}
+
+/** Search Hugging Face for GGUF repos, list their quantisations with size and whether they fit the pool. */
+@Composable
+private fun HuggingFaceBrowser(cluster: Cluster) {
+    val scope = rememberCoroutineScope()
+    val local by cluster.models.local.collectAsStateWithLifecycle()
+    val transfers by cluster.models.transfers.collectAsStateWithLifecycle()
+    var query by rememberSaveable { mutableStateOf("Qwen3 GGUF") }
+    var results by remember { mutableStateOf<List<HuggingFace.Repo>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var open by rememberSaveable { mutableStateOf<String?>(null) }
+    val variants = remember { mutableStateMapOf<String, List<HuggingFace.Variant>>() }
+    // Pool capacity refreshes with peers' live RAM, so the fit badges stay current.
+    var capacityMb by remember { mutableStateOf(cluster.planFor(0).usableMb) }
+    var needOverheadMb by remember { mutableStateOf(cluster.planFor(0).neededMb) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            cluster.planFor(0).let { capacityMb = it.usableMb; needOverheadMb = it.neededMb }
+            delay(3000)
+        }
+    }
+
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    fun search() {
+        keyboard?.hide()
+        focus.clearFocus()
+        searching = true
+        error = null
+        scope.launch {
+            runCatching { HuggingFace.search(query) }
+                .onSuccess { results = it; open = null }
+                .onFailure { error = it.message }
+            searching = false
+        }
+    }
+    LaunchedEffect(Unit) { if (results.isEmpty()) search() }
+
+    Section("Find models on Hugging Face") {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it }, singleLine = true,
+                label = { Text("Search GGUF models") }, modifier = Modifier.weight(1f),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { search() }),
+            )
+            Button(onClick = ::search, enabled = !searching && query.isNotBlank()) { Text("Search") }
+        }
+        Muted("Pool can hold ≈ ${mb((capacityMb - needOverheadMb).coerceAtLeast(0))} of model right now (this phone + ticked workers, context included).")
+        if (searching) CircularProgressIndicator()
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        results.forEach { repo ->
+            HorizontalDivider(color = Color(0x22FFFFFF))
+            Row(
+                Modifier.fillMaxWidth().clickable {
+                    open = if (open == repo.id) null else repo.id
+                    if (open != null && repo.id !in variants) scope.launch {
+                        runCatching { HuggingFace.variants(repo.id) }
+                            .onSuccess { variants[repo.id] = it }
+                            .onFailure { error = "${repo.id}: ${it.message}" }
+                    }
+                }.padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(repo.id)
+                    Muted("↓ ${compact(repo.downloads)} · ♥ ${compact(repo.likes)}")
+                }
+                Text(if (open == repo.id) "▾" else "▸")
+            }
+            if (open == repo.id) {
+                val list = variants[repo.id]
+                if (list == null) CircularProgressIndicator(Modifier.padding(8.dp))
+                else if (list.isEmpty()) Muted("No downloadable GGUF files in this repo.")
+                else list.forEach { v ->
+                    val sizeMb = v.sizeBytes / (1024 * 1024)
+                    val fits = sizeMb + needOverheadMb <= capacityMb
+                    val have = local.any { it.name == v.name && it.complete }
+                    val downloading = v.name in transfers && transfers[v.name]?.error == null
+                    Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(v.quant ?: v.name, style = MaterialTheme.typography.bodyMedium)
+                            if (v.quant != null) Muted(v.name)
+                            Text(
+                                mb(sizeMb) + (if (v.parts > 1) " · ${v.parts} parts" else "") +
+                                    if (fits) " · fits" else " · needs more phones",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (fits) MaterialTheme.colorScheme.primary else Color(0xFFFFCB6B),
+                            )
+                        }
+                        when {
+                            have -> Muted("✓ on phone")
+                            downloading -> Muted("downloading…")
+                            else -> OutlinedButton(onClick = { cluster.downloadModel(v.urls, v.sizeBytes) }) { Text("Get") }
+                        }
+                    }
+                }
+            }
+        }
+        Muted("Gated models (e.g. some Llama/Gemma repos) need a Hugging Face login and will fail with HTTP 401.")
+    }
+}
+
+private fun compact(n: Long): String = when {
+    n >= 1_000_000 -> "%.1fM".format(n / 1_000_000.0)
+    n >= 1_000 -> "%.1fk".format(n / 1_000.0)
+    else -> n.toString()
 }

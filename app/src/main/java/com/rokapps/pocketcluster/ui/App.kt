@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rokapps.pocketcluster.core.Cluster
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.roundToLong
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 private val Colors = darkColorScheme(
@@ -133,3 +134,28 @@ fun LogView(log: StateFlow<List<String>>, title: String = "Log") {
 
 fun mb(v: Long): String = if (v >= 1024) "%.1f GB".format(v / 1024.0) else "$v MB"
 fun bytes(v: Long): String = mb(v / (1024 * 1024))
+
+/**
+ * RAM limit slider in 256 MB steps. The far left is "no limit" (0): the phone lends what the
+ * planner thinks is safe from its live free RAM.
+ */
+@Composable
+fun RamLimitSlider(label: String, limitMb: Long, maxMb: Long, autoMb: Long, onChange: (Long) -> Unit) {
+    val step = 256L
+    val steps = (maxMb / step).coerceAtLeast(1)
+    var pos by remember(limitMb) { mutableStateOf((limitMb / step).toFloat()) }
+    val shownMb = (pos.toLong() * step)
+    Column {
+        Text(
+            "$label: " + if (shownMb == 0L) "no limit (≈ ${mb(autoMb)} now)" else mb(shownMb) +
+                if (shownMb > autoMb) " · only ${mb(autoMb)} free now" else "",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        androidx.compose.material3.Slider(
+            value = pos,
+            onValueChange = { pos = it.roundToLong().toFloat() },
+            onValueChangeFinished = { onChange(pos.toLong() * step) },
+            valueRange = 0f..steps.toFloat(),
+        )
+    }
+}
