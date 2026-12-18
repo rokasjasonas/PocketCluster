@@ -11,7 +11,31 @@ import java.net.URLEncoder
 object HuggingFace {
     private const val BASE = "https://huggingface.co"
 
-    data class Repo(val id: String, val downloads: Long, val likes: Long)
+    data class Repo(
+        val id: String,
+        val downloads: Long,
+        val likes: Long,
+        /** Parameter count from the repo's GGUF metadata (0 = unknown). */
+        val params: Long = 0,
+        val architecture: String? = null,
+        val gated: Boolean = false,
+    ) {
+        val isMoe get() = architecture?.contains("moe", ignoreCase = true) == true
+        /** Typical download size of the Q4_K_M quantisation (~4.85 bits per weight). */
+        val q4Bytes get() = estimateBytes(params, Q4_K_M_BITS)
+    }
+
+    /** Rough GGUF size for a parameter count at a given bits-per-weight. */
+    fun estimateBytes(params: Long, bitsPerWeight: Double): Long = (params * bitsPerWeight / 8).toLong()
+
+    const val Q4_K_M_BITS = 4.85
+
+    /** "30.5B", "596M". */
+    fun formatParams(params: Long): String = when {
+        params >= 1_000_000_000 -> "%.1fB".format(java.util.Locale.US, params / 1e9).replace(".0B", "B")
+        params >= 1_000_000 -> "%.0fM".format(java.util.Locale.US, params / 1e6)
+        else -> params.toString()
+    }
 
     /** One downloadable model: a single .gguf, or every part of a split (-00001-of-0000N) set. */
     data class Variant(val repo: String, val paths: List<String>, val sizeBytes: Long) {
@@ -24,10 +48,21 @@ object HuggingFace {
 
     suspend fun search(query: String, limit: Int = 30): List<Repo> = withContext(Dispatchers.IO) {
         val q = URLEncoder.encode(query.trim(), "UTF-8")
-        val arr = JSONArray(get("$BASE/api/models?search=$q&filter=gguf&sort=downloads&direction=-1&limit=$limit"))
+        // expand[] adds the GGUF header summary (parameter count, architecture) and the gated flag.
+        val expand = listOf("downloads", "likes", "gguf", "gated").joinToString("") { "&expand%5B%5D=$it" }
+        val arr = JSONArray(get("$BASE/api/models?search=$q&filter=gguf&sort=downloads&direction=-1&limit=$limit$expand"))
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            Repo(o.getString("id"), o.optLong("downloads"), o.optLong("likes"))
+            val gguf = o.optJSONObject("gguf")
+            Repo(
+                id = o.getString("id"),
+                downloads = o.optLong("downloads"),
+                likes = o.optLong("likes"),
+                params = gguf?.optLong("total") ?: 0,
+                architecture = gguf?.optString("architecture")?.takeIf { it.isNotBlank() },
+                // "gated" is false, or a string such as "auto" / "manual" when gated.
+                gated = o.opt("gated").let { it != null && it != false && it.toString() != "false" },
+            )
         }
     }
 

@@ -201,7 +201,20 @@ private fun HuggingFaceBrowser(cluster: Cluster) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(repo.id)
-                    Muted("↓ ${compact(repo.downloads)} · ♥ ${compact(repo.likes)}")
+                    if (repo.params > 0) {
+                        val q4Mb = repo.q4Bytes / (1024 * 1024)
+                        val fits = q4Mb + needOverheadMb <= capacityMb
+                        Text(
+                            "${HuggingFace.formatParams(repo.params)} params" + (if (repo.isMoe) " · MoE" else "") +
+                                " · ≈ ${mb(q4Mb)} at Q4_K_M" + if (fits) " · fits" else " · needs more phones",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (fits) MaterialTheme.colorScheme.primary else Color(0xFFFFCB6B),
+                        )
+                    }
+                    Muted(
+                        "↓ ${compact(repo.downloads)} · ♥ ${compact(repo.likes)}" +
+                            if (repo.gated) " · gated (needs Hugging Face login)" else ""
+                    )
                 }
                 Text(if (open == repo.id) "▾" else "▸")
             }

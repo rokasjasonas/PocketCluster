@@ -19,6 +19,8 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
 - `core/Models.kt` — GGUF download (resumable, multi-part) / import into external files `models/`.
 - `core/HuggingFace.kt` — Hub search (`/api/models?filter=gguf`) + repo tree → downloadable
   variants; `GgufFiles` handles split naming (`-00001-of-0000N.gguf`).
+- `core/RamCleaner.kt` — "Free up RAM": `killBackgroundProcesses` per package on Android ≤13,
+  `am kill-all` through Shizuku (reflection on private `Shizuku.newProcess`) on 14+.
 - `ui/` — four tabs: Cluster, Models, Server, Chat.
 
 ## How the cluster works (don't break these)
@@ -53,6 +55,13 @@ export JAVA_HOME=~/.gradle/jdks/eclipse_adoptium-17-amd64-linux.2   # system jav
 fresh worktree. Versions come from git tags (`vX.Y.Z`; `-dev` suffix off-tag): tag before a
 release build. Release artifact: debug-signed APK `PocketCluster-<tag>-debug.apk` (arm64-v8a +
 x86_64; x86_64 exists for emulator testing).
+
+## Testing "Free up RAM"
+Pixel 4 (Android 13) exercises the direct path. The API 36 emulator exercises Shizuku: install the
+official Shizuku APK (GitHub RikkaApps/Shizuku releases, signer CN=Rikka), start it with
+`adb shell $(pm path moe.shizuku.privileged.api | sed 's/package://;s/base.apk/lib\/x86_64\/libshizuku.so/')`,
+then tap the button and "Allow all the time". Count `cch` lines in `dumpsys activity processes`
+before/after to see the effect.
 
 ## Testing two nodes with one phone
 An x86_64 emulator (AVD `pocketcluster-worker`) can be a worker. Boot it with BOTH

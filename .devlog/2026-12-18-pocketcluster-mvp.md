@@ -172,3 +172,52 @@ quantisation with its size, a "fits / needs more phones" badge against the live 
 
 ### Blog angle
 "A model store for a phone cluster: what 'will it fit?' means when the RAM is spread over five devices."
+
+## 2026-12-19 00:05 — "Free up RAM" across Android versions, model sizes in search (v0.3.0)
+
+**Tags:** android, shizuku, memory, huggingface
+
+**Free up RAM** closes other apps' background processes so a phone has more to lend. The
+problem: Android 14 changed `ActivityManager.killBackgroundProcesses(pkg)` so that it only
+affects the *caller's own* processes. On 14+ an ordinary app can no longer close other apps at all.
+
+### Solution
+- Android ≤13: `KILL_BACKGROUND_PROCESSES` (normal permission) + `QUERY_ALL_PACKAGES`
+  (fine for sideload), then `killBackgroundProcesses` for every installed package.
+- Android 14+: run the shell's `am kill-all` through **Shizuku**, which runs a server with shell
+  (uid 2000) privileges after a one-time start over wireless debugging. Shizuku API 13 made
+  `newProcess` private (the official route is a bound UserService). For one command, reflection is enough:
+```kotlin
+val m = Shizuku::class.java.getDeclaredMethod("newProcess",
+    Array<String>::class.java, Array<String>::class.java, String::class.java).apply { isAccessible = true }
+(m.invoke(null, arrayOf("am", "kill-all"), null, null) as ShizukuRemoteProcess).waitFor()
+```
+- Manifest needs `rikka.shizuku.ShizukuProvider` (authority `${applicationId}.shizuku`,
+  permission `INTERACT_ACROSS_USERS_FULL`) for the permission handshake.
+- `availMem` rises asynchronously after kills, so the result samples it 6× over 3 s and keeps the max.
+
+### Results
+| device | path | cached processes | free RAM |
+|---|---|---|---|
+| Pixel 4, Android 13 | direct | 68 → 9 | 1.9 → 2.9 GB (+966 MB) |
+| emulator, API 36 | Shizuku | 129 → 9 | 3.8 → 4.2 GB (+456 MB) |
+
+**Model sizes in search**: the Hub search accepts `expand[]=gguf`, which returns the GGUF header
+summary per repo, including `total` (parameter count) and `architecture`. The estimate
+`params × 4.85 bits / 8` lands within 3% of real Q4_K_M files (Qwen3-30B-A3B: estimate 18.5 GB,
+file 18.56 GB). Each search result now shows the parameter count, an estimated Q4_K_M size and a
+fits badge without fetching 30 file trees. `expand[]=gated` flags login-only repos.
+
+### Tips & gotchas
+- `expand[]` replaces the default fields, so `downloads`/`likes` must be requested explicitly too.
+  Unknown names fail loudly with the list of valid ones.
+- Format numbers with `Locale.US` when post-processing strings: in a Lithuanian locale
+  `"%.1f".format(8.0)` is `8,0`, and the `".0B"` trim silently stops working.
+
+### Media & examples
+- `assets/2026-12-19-free-ram-android13.png`: "Freed 966 MB · 1.9 GB → 2.9 GB free".
+- `assets/2026-12-19-shizuku-permission.png`: Shizuku's "Allow PocketCluster…" prompt.
+- `assets/2026-12-19-hf-list-sizes.png`: search results with params, Q4 size and fit badges.
+
+### Blog angle
+"Android 14 took away 'close other apps': getting it back with Shizuku."

@@ -74,6 +74,7 @@ fun ClusterScreen(cluster: Cluster) {
                 autoMb = Planner.usableMb(mem.availMb, false),
             ) { limit = it; cluster.ownLimitMb = it }
             Muted("Applies as a worker and as the coordinator. Coordinators never place more than this here.")
+            FreeRamControl(onFreed = { mem = DeviceInfo.memory(ctx) })
             DeviceInfo.addresses().forEach { Muted("${it.label}: ${it.ip}") }
             val pm = ctx.getSystemService(PowerManager::class.java)
             if (!pm.isIgnoringBatteryOptimizations(ctx.packageName)) {
