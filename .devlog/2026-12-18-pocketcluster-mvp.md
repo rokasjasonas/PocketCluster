@@ -578,3 +578,35 @@ Gotchas:
 - Peers on v0.9.0 and older don't send a version at all. They're labelled "older than v0.10.0" and count as a mismatch.
 
 Verified: the Pixel (dev build) showed the S22 (v0.9.0 worker over Wi-Fi) in red before the release.
+
+## v0.11.0: live device cards on the Server tab (2026-12-19)
+
+The user asked: "In server tab. I want to see as much info about worker as possible. Which one is doing work now. Ram situation. Status".
+
+Each device in the plan now gets a card showing:
+- a state chip: WORKING NOW (pulsing green dot), LOADED · IDLE, LOADING, WAITING, LOST ITS PART, OFFLINE or PROBLEM;
+- the headline and how long it has been in that state;
+- what it holds (weights vs cache & buffers);
+- a CPU bar (cores busy of the device's total) with steps/s;
+- a stacked RAM bar (PocketCluster | other apps | free, over total RAM);
+- planned vs lends vs actually allocated;
+- battery/temperature, address, SoC, version, connections, and "updated Ns ago".
+
+Above the cards, a "Working now: A, B · ≈ 8.3 tokens/s" line.
+
+![idle → generating → worker stopped](assets/v0.11-server-devices-live.png)
+
+Decisions:
+- **"Which one is working" is honest about pipelining.** llama.cpp RPC runs each device's layers in turn for every token, so during generation every device logs a `[graph_compute]` per token and all of them are "working". The card says so and lets the CPU bar show who carries more. Measured: the Pixel ran 1.4 of 8 cores, the emulator 0.4 of 4.
+- **This phone needed its own monitoring.** Its local rpc-server ran without `GGML_RPC_DEBUG`, so the coordinator knew nothing about its own share. It now runs with the same flag and the same line parser as a worker (extracted into `rpcLineHandler`), sampled together with llama-server's RSS and CPU. llama-server alone can be busy (prompt processing, sampling) while the rpc-server idles, so ≥ 0.5 cores there also counts as working.
+- **1 s polling only while the tab is visible** (`DisposableEffect` toggles `Discovery.fastPoll`). Polls now run in parallel, so an offline phone's connect timeout no longer delays the others.
+- The worker's own detail sentence repeated what the bars showed, so peer cards build the detail from the structured fields instead.
+
+Gotchas:
+- A one-line `Text` with `maxLines = 1` and no overflow cut "Google sdk_gphone64_x86_64" to "Google" at the word break. Names now get 2 lines with an ellipsis.
+- The API key lookup for the curl test must read `shared_prefs/cluster.xml`; `agent.xml` holds other keys.
+
+Verified (Pixel 4 coordinator + emulator worker, Qwen3-0.6B Q8_0):
+- Idle: both cards LOADED · IDLE.
+- Generating: both cards WORKING NOW at ≈ 8.3 steps/s.
+- Stopping the emulator worker: its card turned OFFLINE within 5 s, then auto-recover reloaded without it ("Recovered after: … went offline").

@@ -74,6 +74,15 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
 - `/status` carries `version` (the app's versionName, no "v"; absent before v0.10.0). The UI shows
   each peer's version, red when it differs from this phone's (`-dev` ignored), because a version
   change can mean a different llama.cpp build and RPC protocol.
+- Server tab "Devices" cards (`core/DeviceStatus.kt`, pure + `DeviceStatusTest`; `ui/DeviceCards.kt`):
+  one per plan share, live while the server runs (then the section moves to the top). Workers send
+  `cpuCores`, `cores`, `stepsPerSec`, `weightsMb`, `allocatedMb`, `connections`, `progress`,
+  `phaseForMs`, `activityDetail` in `/status` (v0.11+; older ones map without them). This phone's
+  local rpc-server now also runs with `GGML_RPC_DEBUG=1` and the same parser (`rpcLineHandler`),
+  sampled with llama-server into `Cluster.localUsage`. Peers are polled every 1 s (in parallel)
+  while the Server tab is open (`Discovery.fastPoll`), 5 s otherwise. During generation every
+  device shows "working": layers run in sequence for each token, so only the CPU bars tell who
+  carries more.
 - Split GGUFs: all parts are downloaded flat into `models/`; llama-server gets part 1 and finds the
   rest by name. `LocalModel` groups parts; incomplete sets are flagged.
 - Ports are deliberately below 32768 (status 28051, worker RPC 28052, local RPC 28053, API 8080):

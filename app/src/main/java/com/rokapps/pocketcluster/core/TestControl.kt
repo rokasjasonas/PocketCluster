@@ -95,9 +95,16 @@ class TestControl : BroadcastReceiver() {
         put("peers", JSONArray(c.discovery.peers.value.values.map { p ->
             JSONObject().put("id", p.id).put("name", p.name).put("online", p.online).put("role", p.role ?: "")
                 .put("phase", p.activityPhase ?: "").put("activity", p.activity ?: "").put("health", p.health?.label ?: "").put("version", p.version ?: "")
+                .put("heldMb", p.heldMb).put("cpuCores", p.cpuCores)
+                .put("cores", p.work?.cores ?: -1.0).put("stepsPerSec", p.work?.stepsPerSec ?: -1.0)
+                .put("allocatedMb", p.work?.allocatedMb ?: -1)
         }))
         put("health", DeviceInfo.health(ctx).label)
         put("version", DeviceInfo.appVersion(ctx))
+        c.localUsage.value.let { u ->
+            put("local", JSONObject().put("phase", u.activity.phase.name).put("heldMb", u.heldMb).put("cores", u.cores)
+                .put("serverMb", u.serverMb).put("allocatedMb", u.activity.allocatedMb).put("stepsPerSec", u.activity.stepsPerSec))
+        }
         put("pending", JSONArray(c.pendingChanges()))
         put("speed", JSONArray(c.speedTest.history.value.take(3).map { it.toJson() }))
         put("agentRunning", agent.running.value)

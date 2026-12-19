@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rokapps.pocketcluster.core.Cluster
 import com.rokapps.pocketcluster.core.DeviceInfo
+import com.rokapps.pocketcluster.core.DeviceStatus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import kotlinx.coroutines.delay
@@ -58,6 +61,14 @@ fun ServerScreen(cluster: Cluster) {
     var ctxSize by remember { mutableIntStateOf(cluster.contextSize) }
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) { delay(3000); tick++ } }
+    // Live device cards: a clock for "updated 2s ago" and this phone's RAM, and 1 s peer polling while visible.
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
+    DisposableEffect(Unit) {
+        cluster.discovery.fastPoll = true
+        onDispose { cluster.discovery.fastPoll = false }
+    }
+    val localUsage by cluster.localUsage.collectAsStateWithLifecycle()
     // While serving, show the plan the model was loaded with: live free RAM drops once it is loaded.
     var tuning by remember { mutableIntStateOf(0) }
     val livePlan = remember(model, peers, selected, ctxSize, tick, tuning, local) { cluster.currentPlan(model) }
@@ -71,6 +82,51 @@ fun ServerScreen(cluster: Cluster) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val serving = state is Cluster.ServerState.Ready
+        val running = serving || state is Cluster.ServerState.Loading
+        // While the server runs the live devices go first; before that they sit below the settings as the plan.
+        val devicesSection: @Composable () -> Unit = { if (plan != null) Section(if (running) "Devices · live" else "Devices & memory plan") {
+            if (pending.isNotEmpty() && state is Cluster.ServerState.Ready) {
+                Column(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f), RoundedCornerShape(10.dp)).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("Changed since the model was loaded", color = MaterialTheme.colorScheme.tertiary)
+                    pending.forEach { Muted("• $it") }
+                    Muted("llama.cpp fixes the split when it loads the model, so these apply after a restart.")
+                    Button(onClick = { cluster.restartServer() }) { Text("Restart server to apply") }
+                }
+            }
+            val mem = remember(now) { DeviceInfo.memory(ctx) }
+            val health = remember(now / 5000) { DeviceInfo.health(ctx) }
+            val devices = plan.shares.map { s ->
+                if (s.device.isLocal) DeviceStatus.fromLocal(
+                    s, localUsage, serving, plan.loadMb(s), mem.totalMb, mem.availMb,
+                    Runtime.getRuntime().availableProcessors(), myVersion, DeviceInfo.soc(), health, now,
+                ) else DeviceStatus.fromPeer(
+                    s, peers.values.firstOrNull { it.rpcEndpoint == s.device.endpoint }, serving, plan.loadMb(s), now, cluster.autoRecover,
+                )
+            }
+            WorkingNowLine(devices, serving)
+            devices.forEach { DeviceCard(it, myVersion) }
+            val missing = selected.size - (plan.shares.size - 1)
+            if (state !is Cluster.ServerState.Ready && missing > 0) {
+                Muted("$missing ticked phone(s) are offline or not running as workers and are left out.")
+            }
+            Text(
+                (if (plan.exact) "Needs ${mb(plan.neededMb)}" else "Needs ≈ ${mb(plan.neededMb)}") +
+                    // Exact plans count a tied output layer's copy of the embedding too, so "weights", not the file size.
+                    " (${if (plan.exact) "weights" else "model"} ${mb(plan.modelMb)} + context ${mb(plan.kvMb)}" +
+                    (if (plan.draftMb > 0) " + draft ${mb(plan.draftMb)}" else "") +
+                    (if (plan.exact) " + buffers" else "") + ") · pool lends ${mb(plan.usableMb)}",
+                color = if (plan.fits) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+            Muted(if (plan.exact) "Per-layer plan from the model file — the same split llama.cpp will use."
+                else "Estimated from the file size (the model's header could not be read).")
+            if (!plan.fits) Muted("Add workers on the Cluster tab, lower the context, quantize the KV cache, or pick a smaller model.")
+        } }
+        if (running) devicesSection()
+
         Section("Model") {
             if (local.isEmpty()) Muted("Download a model on the Models tab first.")
             local.forEach { m ->
@@ -119,58 +175,7 @@ fun ServerScreen(cluster: Cluster) {
             ServerTuning(cluster, model, local, enabled = true) { tuning++ }
         }
 
-        if (plan != null) Section(if (state is Cluster.ServerState.Ready) "Memory plan (as loaded)" else "Memory plan") {
-            if (pending.isNotEmpty() && state is Cluster.ServerState.Ready) {
-                Column(
-                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f), RoundedCornerShape(10.dp)).padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text("Changed since the model was loaded", color = MaterialTheme.colorScheme.tertiary)
-                    pending.forEach { Muted("• $it") }
-                    Muted("llama.cpp fixes the split when it loads the model, so these apply after a restart.")
-                    Button(onClick = { cluster.restartServer() }) { Text("Restart server to apply") }
-                }
-            }
-            plan.shares.forEach { s ->
-                val peer = peers.values.firstOrNull { !s.device.isLocal && it.rpcEndpoint == s.device.endpoint }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(s.device.label)
-                        Muted("${s.device.endpoint} · lends ${mb(s.usableMb)}" + if (s.device.limited) " (RAM limit)" else "")
-                        ShareDetail(plan, s)
-                        if (peer != null && peer.online && peer.versionDiffers(myVersion)) VersionLine(peer, myVersion)
-                        peer?.health?.takeIf { peer.online && it.hot }?.let {
-                            Text("Hot: ${it.label} — it will slow the whole pool", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error)
-                        }
-                        peer?.activity?.takeIf { peer.online }?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                    Text("${(s.fraction * 100).toInt()}% · ${mb(plan.loadMb(s))}")
-                }
-                LinearProgressIndicator(
-                    progress = { (plan.loadMb(s).toFloat() / s.usableMb.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = if (s.overloaded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                )
-            }
-            val missing = selected.size - (plan.shares.size - 1)
-            if (state !is Cluster.ServerState.Ready && missing > 0) {
-                Muted("$missing ticked phone(s) are offline or not running as workers and are left out.")
-            }
-            Text(
-                (if (plan.exact) "Needs ${mb(plan.neededMb)}" else "Needs ≈ ${mb(plan.neededMb)}") +
-                    // Exact plans count a tied output layer's copy of the embedding too, so "weights", not the file size.
-                    " (${if (plan.exact) "weights" else "model"} ${mb(plan.modelMb)} + context ${mb(plan.kvMb)}" +
-                    (if (plan.draftMb > 0) " + draft ${mb(plan.draftMb)}" else "") +
-                    (if (plan.exact) " + buffers" else "") + ") · pool lends ${mb(plan.usableMb)}",
-                color = if (plan.fits) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-            )
-            Muted(if (plan.exact) "Per-layer plan from the model file — the same split llama.cpp will use."
-                else "Estimated from the file size (the model's header could not be read).")
-            if (!plan.fits) Muted("Add workers on the Cluster tab, lower the context, quantize the KV cache, or pick a smaller model.")
-        }
+        if (!running) devicesSection()
 
         Section("AI server") {
             when (val s = state) {

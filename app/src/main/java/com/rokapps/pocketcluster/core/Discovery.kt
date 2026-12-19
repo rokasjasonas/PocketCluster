@@ -46,6 +46,13 @@ data class Peer(
     val activityPhase: String? = null,
     /** Battery / temperature / throttling, null on older versions. */
     val health: DeviceInfo.Health? = null,
+    /** Live worker numbers for the Server tab; null on versions before v0.11.0. */
+    val work: PeerWork? = null,
+    /** Resident memory of the peer's rpc-server, MB (0 when unknown). */
+    val heldMb: Long = 0,
+    val cpuCores: Int = 0,
+    /** When the last /status answer arrived (0 = never). */
+    val seenAt: Long = 0,
     val online: Boolean = false,
     val manual: Boolean = false,
 ) {
@@ -58,6 +65,21 @@ data class Peer(
     /** Different app version from [mine]: the llama.cpp RPC protocol may differ too. */
     fun versionDiffers(mine: String) = version?.removeSuffix("-dev") != mine.removeSuffix("-dev")
 }
+
+/** What a worker reports about its rpc-server beyond the one-line activity (v0.11.0+). */
+data class PeerWork(
+    val detail: String,
+    /** CPU cores busy (1.0 = one core). */
+    val cores: Double,
+    val stepsPerSec: Double,
+    val weightsMb: Long,
+    val allocatedMb: Long,
+    val connections: Int,
+    /** Receive progress 0..1, null when not receiving. */
+    val progress: Float?,
+    /** How long the worker has been in its current phase. */
+    val phaseForMs: Long,
+)
 
 /**
  * Finds other PocketCluster phones on the LAN with Android NSD (mDNS/DNS-SD), and keeps
@@ -133,7 +155,7 @@ class Discovery(private val ctx: Context, private val scope: CoroutineScope) {
             nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
         }
         if (pollJob == null) pollJob = scope.launch(Dispatchers.IO) {
-            while (isActive) { refreshAll(); delay(5000) }
+            while (isActive) { refreshAll(); delay(if (fastPoll) 1000 else 5000) }
         }
     }
 
@@ -188,7 +210,13 @@ class Discovery(private val ctx: Context, private val scope: CoroutineScope) {
     /** Query sent with each /status poll: tells a worker who is asking and whether it is in use. */
     var statusQuery: (Peer) -> String = { "" }
 
-    fun refreshAll() = _peers.value.keys.forEach { refresh(it) }
+    /** Poll every second instead of every 5 s (the Server tab is open and shows live numbers). */
+    @Volatile var fastPoll = false
+
+    /** Polls all peers in parallel, so one offline phone's timeout doesn't delay the others. */
+    suspend fun refreshAll() = kotlinx.coroutines.coroutineScope {
+        _peers.value.keys.forEach { id -> launch(Dispatchers.IO) { refresh(id) } }
+    }
 
     private fun refresh(id: String) {
         val p = _peers.value[id] ?: return
@@ -212,6 +240,19 @@ class Discovery(private val ctx: Context, private val scope: CoroutineScope) {
                     tempC = s.optDouble("tempC").takeIf { !it.isNaN() },
                     thermal = s.optInt("thermal", -1),
                 ) else null,
+                work = if (s.has("cores")) PeerWork(
+                    detail = s.optString("activityDetail"),
+                    cores = s.optDouble("cores", 0.0),
+                    stepsPerSec = s.optDouble("stepsPerSec", 0.0),
+                    weightsMb = s.optLong("weightsMb"),
+                    allocatedMb = s.optLong("allocatedMb"),
+                    connections = s.optInt("connections"),
+                    progress = s.optDouble("progress").takeIf { !it.isNaN() }?.toFloat(),
+                    phaseForMs = s.optLong("phaseForMs"),
+                ) else null,
+                heldMb = s.optLong("heldMb", 0),
+                cpuCores = s.optInt("cpuCores", 0),
+                seenAt = System.currentTimeMillis(),
                 online = true,
             ))
         }

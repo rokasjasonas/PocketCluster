@@ -90,6 +90,47 @@ class Cluster(private val ctx: Context) {
     }
     private val rpcLog = RpcLog()
 
+    /** Same counters for this phone's own rpc-server (127.0.0.1:28053) while coordinating. */
+    private val localRpcLog = RpcLog()
+    private val localClients = MutableStateFlow(0)
+
+    /** What this phone does while coordinating: its rpc-server's share plus llama-server itself. */
+    data class LocalUsage(
+        val activity: WorkerActivity = WorkerActivity(),
+        /** llama-server's resident memory (input embedding, draft model, host buffers) and CPU. */
+        val serverMb: Long = 0,
+        val serverCores: Double = 0.0,
+    ) {
+        val heldMb get() = activity.heldMb + serverMb
+        val cores get() = activity.cores + serverCores
+    }
+    private val _localUsage = MutableStateFlow(LocalUsage())
+    val localUsage: StateFlow<LocalUsage> = _localUsage.asStateFlow()
+
+    /** Parses rpc-server debug lines (GGML_RPC_DEBUG=1) into [log] and the connection count. */
+    private fun rpcLineHandler(log: RpcLog, clients: MutableStateFlow<Int>): (String) -> Unit = { line ->
+        when {
+            "Accepted client connection" in line -> clients.update { it + 1 }
+            "Client connection closed" in line -> {
+                clients.update { (it - 1).coerceAtLeast(0) }
+                // rpc-server frees a client's buffers when it goes away.
+                if (clients.value == 0) log.reset()
+            }
+            line.startsWith("[alloc_buffer]") -> WorkerActivity.allocMb(line)?.let { mb ->
+                if (log.weightsMb == 0L) log.weightsMb = mb // weights come first, then KV + compute
+                log.allocatedMb += mb
+            }
+            line.startsWith("[set_tensor] saved to") -> log.cached++
+            // One line per step (≈ per token) at debug level 1: compute, or recompute of a cached graph.
+            line.startsWith("[graph_compute]") || line.startsWith("[graph_recompute]") -> {
+                val now = System.currentTimeMillis()
+                log.computed = true
+                log.lastStepAt = now
+                log.steps.addLast(now)
+            }
+        }
+    }
+
     /** "Name (ip)" of the coordinator that last said it uses this worker, and when. */
     @Volatile private var coordinatorSeen: Pair<String, Long>? = null
 
@@ -184,28 +225,8 @@ class Cluster(private val ctx: Context) {
             // Level 1: connections, buffer allocations, graph computes. No per-tensor/per-token spam.
             extraEnv = mapOf("GGML_RPC_DEBUG" to "1"),
             keepInLog = { line -> RPC_CHATTER.none { line.startsWith(it) } },
-        ) { line ->
-            when {
-                "Accepted client connection" in line -> _workerClients.update { it + 1 }
-                "Client connection closed" in line -> {
-                    _workerClients.update { (it - 1).coerceAtLeast(0) }
-                    // rpc-server frees a client's buffers when it goes away.
-                    if (_workerClients.value == 0) rpcLog.reset()
-                }
-                line.startsWith("[alloc_buffer]") -> WorkerActivity.allocMb(line)?.let { mb ->
-                    if (rpcLog.weightsMb == 0L) rpcLog.weightsMb = mb // weights come first, then KV + compute
-                    rpcLog.allocatedMb += mb
-                }
-                line.startsWith("[set_tensor] saved to") -> rpcLog.cached++
-                // One line per step (≈ per token) at debug level 1: compute, or recompute of a cached graph.
-                line.startsWith("[graph_compute]") || line.startsWith("[graph_recompute]") -> {
-                    val now = System.currentTimeMillis()
-                    rpcLog.computed = true
-                    rpcLog.lastStepAt = now
-                    rpcLog.steps.addLast(now)
-                }
-            }
-        }
+            onLine = rpcLineHandler(rpcLog, _workerClients),
+        )
         val status = runCatching { statusServer.start() }
         if (status.isFailure) {
             worker.append("[status port ${Discovery.STATUS_PORT} unavailable: ${status.exceptionOrNull()?.message}]")
@@ -247,6 +268,36 @@ class Cluster(private val ctx: Context) {
             delay(1000)
         }
         _workerActivity.update { it.copy(phase = WorkerActivity.Phase.Stopped, clients = 0) }
+    }
+
+    private var localMonitor: kotlinx.coroutines.Job? = null
+
+    /** Once a second while coordinating: this phone's rpc-server + llama-server → [localUsage]. */
+    private suspend fun monitorLocal() {
+        var rpcSampler: ProcSampler? = null
+        var serverSampler: ProcSampler? = null
+        _localUsage.value = LocalUsage(WorkerActivity(WorkerActivity.Phase.Starting))
+        while (localRpc.isAlive || server.isAlive) {
+            if (rpcSampler == null && localRpc.pid > 0) rpcSampler = ProcSampler(localRpc.pid)
+            if (serverSampler == null && server.pid > 0) serverSampler = ProcSampler(server.pid)
+            val rpc = rpcSampler?.sample()
+            val srv = serverSampler?.sample()
+            _localUsage.update { prev ->
+                LocalUsage(
+                    WorkerActivity.next(
+                        prev.activity, alive = localRpc.isAlive, exitedWithError = false,
+                        clients = localClients.value, weightsMb = localRpcLog.weightsMb, allocatedMb = localRpcLog.allocatedMb,
+                        computedOnce = localRpcLog.computed, heldMb = rpc?.rssMb ?: prev.activity.heldMb,
+                        rateMbps = rpc?.rateMbps ?: 0.0, cores = rpc?.cores ?: 0.0, cached = 0, coordinator = null,
+                        lastStepAt = localRpcLog.lastStepAt, stepsPerSec = localRpcLog.stepsPerSec(System.currentTimeMillis()),
+                    ),
+                    serverMb = srv?.rssMb ?: prev.serverMb,
+                    serverCores = srv?.cores ?: 0.0,
+                )
+            }
+            delay(1000)
+        }
+        _localUsage.value = LocalUsage()
     }
 
     /** The coordinator currently using this worker, if one said so recently. */
@@ -473,7 +524,16 @@ class Cluster(private val ctx: Context) {
         }
 
         _serverState.value = ServerState.Loading("Starting local worker")
-        localRpc.start(ctx, listOf(NativeBinaries.rpcServer(ctx).path, "-H", "127.0.0.1", "-p", LOCAL_RPC_PORT.toString()))
+        localRpcLog.reset()
+        localClients.value = 0
+        localRpc.start(
+            ctx, listOf(NativeBinaries.rpcServer(ctx).path, "-H", "127.0.0.1", "-p", LOCAL_RPC_PORT.toString()),
+            extraEnv = mapOf("GGML_RPC_DEBUG" to "1"),
+            keepInLog = { line -> RPC_CHATTER.none { line.startsWith(it) } },
+            onLine = rpcLineHandler(localRpcLog, localClients),
+        )
+        localMonitor?.cancel()
+        localMonitor = scope.launch { monitorLocal() }
         if (!waitForPort("127.0.0.1", LOCAL_RPC_PORT, 10_000)) return fail("Local rpc-server did not start")
 
         _serverState.value = ServerState.Loading("Loading model across ${plan.shares.size} device(s)")
@@ -654,10 +714,20 @@ class Cluster(private val ctx: Context) {
             h.tempC?.let { put("tempC", it) }
             put("thermal", h.thermal)
         }
+        put("cpuCores", Runtime.getRuntime().availableProcessors())
         if (_role.value == Role.Worker) _workerActivity.value.let {
             put("activity", it.summary)
             put("activityPhase", it.phase.name)
             put("heldMb", it.heldMb)
+            // v0.11: the coordinator's Server tab shows these per device.
+            put("activityDetail", it.detail)
+            put("cores", it.cores)
+            put("stepsPerSec", it.stepsPerSec)
+            put("weightsMb", it.weightsMb)
+            put("allocatedMb", it.allocatedMb)
+            put("connections", it.clients)
+            it.progress?.let { p -> put("progress", p.toDouble()) }
+            put("phaseForMs", System.currentTimeMillis() - it.since)
         }
     }
 
