@@ -76,6 +76,11 @@ object DeviceInfo {
     fun model(): String = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
         .let { if (Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true)) Build.MODEL else it }
 
+    /** This app's versionName ("0.10.0", or "0.10.0-dev" for a build between tags); shown as "v0.10.0". */
+    fun appVersion(ctx: Context): String = runCatching {
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+    }.getOrNull() ?: "?"
+
     fun abi(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: "?"
 
     fun soc(): String = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE

@@ -562,3 +562,19 @@ Error + fix: the script's `nohup emulator … &` died silently without a tty; `s
 - `assets/v0.9-recommended-for-pool.png`
 - `assets/v0.9-agent-termux-run.png`, `assets/v0.9-files-panel-termux.png`
 - `assets/v0.9-termux-allow-external-apps.png`
+
+## v0.10.0: show worker app versions (2026-12-19)
+
+The user asked to "write worker version". Each phone's `/status` now includes `version` (its versionName), and the UI shows it:
+- in "This phone" ("PocketCluster v0.10.0 · SM8150 · …");
+- in each peer row of "Other phones";
+- in the Server tab plan rows, only when there's a mismatch.
+
+Why a mismatch is red: when the app version changes, llama.cpp may change too. A coordinator on one build and a worker on another can disagree on the RPC protocol. The planner would place layers on the worker, and the model would then fail to load with an unhelpful error. Seeing "older than v0.10.0 — this phone has v0.10.0. Update both…" on the peer row is quicker than reading the server log.
+
+Gotchas:
+- versionName has no "v" ("0.9.0"; the build strips it from the tag), so the labels add it.
+- A worktree build of uncommitted changes on the tag commit is "0.9.0", not "-dev". `onTag` only looks at HEAD, so the dev label isn't a reliable "unreleased build" marker.
+- Peers on v0.9.0 and older don't send a version at all. They're labelled "older than v0.10.0" and count as a mismatch.
+
+Verified: the Pixel (dev build) showed the S22 (v0.9.0 worker over Wi-Fi) in red before the release.

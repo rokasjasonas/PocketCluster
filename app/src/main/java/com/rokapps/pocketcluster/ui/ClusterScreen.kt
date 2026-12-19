@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rokapps.pocketcluster.core.Cluster
 import com.rokapps.pocketcluster.core.DeviceInfo
+import com.rokapps.pocketcluster.core.Peer
 import com.rokapps.pocketcluster.core.Planner
 import com.rokapps.pocketcluster.core.WorkerActivity
 import androidx.compose.foundation.background
@@ -51,6 +52,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun ClusterScreen(cluster: Cluster) {
     val ctx = LocalContext.current
+    val myVersion = remember { DeviceInfo.appVersion(ctx) }
     val role by cluster.role.collectAsStateWithLifecycle()
     val peers by cluster.discovery.peers.collectAsStateWithLifecycle()
     val selected by cluster.selected.collectAsStateWithLifecycle()
@@ -86,7 +88,7 @@ fun ClusterScreen(cluster: Cluster) {
                 label = { Text("Name in the cluster") }, singleLine = true,
                 enabled = role == Cluster.Role.Idle, modifier = Modifier.fillMaxWidth(),
             )
-            Muted("${DeviceInfo.soc()} · ${DeviceInfo.abi()} · RAM ${mb(mem.availMb)} free of ${mb(mem.totalMb)}")
+            Muted("PocketCluster v$myVersion · ${DeviceInfo.soc()} · ${DeviceInfo.abi()} · RAM ${mb(mem.availMb)} free of ${mb(mem.totalMb)}")
             HealthLine(health, role != Cluster.Role.Idle)
             var limit by remember { mutableLongStateOf(cluster.ownLimitMb) }
             RamLimitSlider(
@@ -162,6 +164,7 @@ fun ClusterScreen(cluster: Cluster) {
                             else -> p.role ?: "?"
                         }
                         Muted("${p.host} · $state" + (p.soc?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""))
+                        if (p.online) VersionLine(p, myVersion)
                         if (p.online && p.activity != null) Text(p.activity, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         if (p.online) p.health?.let { HealthLine(it, p.isWorker) }
                         val limits = listOfNotNull(
@@ -232,6 +235,15 @@ private fun elapsed(ms: Long): String {
 
 
 /** Battery, temperature and throttling; red with advice when the phone is hot. */
+/** The peer's app version; red with a hint when it differs from this phone's. */
+@Composable
+fun VersionLine(p: Peer, myVersion: String) {
+    if (p.versionDiffers(myVersion)) Text(
+        "${p.versionLabel} — this phone has v$myVersion. Update both to the same version, or the model may fail to load.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+    ) else Muted(p.versionLabel)
+}
+
 @Composable
 fun HealthLine(h: DeviceInfo.Health, working: Boolean) {
     if (h.label.isEmpty()) return

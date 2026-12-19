@@ -47,6 +47,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun ServerScreen(cluster: Cluster) {
     val ctx = LocalContext.current
+    val myVersion = remember { DeviceInfo.appVersion(ctx) }
     val role by cluster.role.collectAsStateWithLifecycle()
     val state by cluster.serverState.collectAsStateWithLifecycle()
     val local by cluster.models.local.collectAsStateWithLifecycle()
@@ -137,6 +138,7 @@ fun ServerScreen(cluster: Cluster) {
                         Text(s.device.label)
                         Muted("${s.device.endpoint} · lends ${mb(s.usableMb)}" + if (s.device.limited) " (RAM limit)" else "")
                         ShareDetail(plan, s)
+                        if (peer != null && peer.online && peer.versionDiffers(myVersion)) VersionLine(peer, myVersion)
                         peer?.health?.takeIf { peer.online && it.hot }?.let {
                             Text("Hot: ${it.label} — it will slow the whole pool", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error)

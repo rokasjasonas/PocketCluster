@@ -71,6 +71,9 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
   line); RSS starts at ~100 MB of libraries. Computing = a step line in the last 1.5 s (CPU alone was
   0.5 cores for a 23% share: too close to call). `/status` carries `activity` + `activityPhase`;
   coordinators poll with `?from=<name>&using=1`, so a worker can say who it lends to.
+- `/status` carries `version` (the app's versionName, no "v"; absent before v0.10.0). The UI shows
+  each peer's version, red when it differs from this phone's (`-dev` ignored), because a version
+  change can mean a different llama.cpp build and RPC protocol.
 - Split GGUFs: all parts are downloaded flat into `models/`; llama-server gets part 1 and finds the
   rest by name. `LocalModel` groups parts; incomplete sets are flagged.
 - Ports are deliberately below 32768 (status 28051, worker RPC 28052, local RPC 28053, API 8080):

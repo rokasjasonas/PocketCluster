@@ -639,6 +639,7 @@ class Cluster(private val ctx: Context) {
         val mem = DeviceInfo.memory(ctx)
         put("app", "PocketCluster")
         put("name", deviceName)
+        put("version", DeviceInfo.appVersion(ctx))
         put("role", _role.value.name.lowercase())
         put("rpcPort", Discovery.RPC_PORT)
         put("availMb", mem.availMb)

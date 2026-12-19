@@ -36,6 +36,8 @@ data class Peer(
     val totalMb: Long? = null,
     val role: String? = null,
     val soc: String? = null,
+    /** App versionName the peer reports; null on versions before v0.10.0, which did not send it. */
+    val version: String? = null,
     /** RAM limit the phone's owner set on that phone (0 = none). */
     val limitMb: Long = 0,
     /** What the worker says it is doing ("Receiving model weights 40%"), null on older versions. */
@@ -49,6 +51,12 @@ data class Peer(
 ) {
     val rpcEndpoint get() = "$host:$rpcPort"
     val isWorker get() = role == "worker"
+
+    /** Label for the UI: "v0.10.0", or "older than v0.10.0" for peers too old to report a version. */
+    val versionLabel get() = version?.let { "v$it" } ?: "older than v0.10.0"
+
+    /** Different app version from [mine]: the llama.cpp RPC protocol may differ too. */
+    fun versionDiffers(mine: String) = version?.removeSuffix("-dev") != mine.removeSuffix("-dev")
 }
 
 /**
@@ -194,6 +202,7 @@ class Discovery(private val ctx: Context, private val scope: CoroutineScope) {
                 totalMb = s.optLong("totalMb"),
                 role = s.optString("role"),
                 soc = s.optString("soc"),
+                version = s.optString("version").takeIf { it.isNotEmpty() },
                 limitMb = s.optLong("limitMb", 0),
                 activity = s.optString("activity").takeIf { it.isNotEmpty() },
                 activityPhase = s.optString("activityPhase").takeIf { it.isNotEmpty() },
