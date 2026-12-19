@@ -13,7 +13,11 @@ import kotlin.concurrent.thread
  * Tiny HTTP endpoint every worker exposes (GET /status → JSON). rpc-server itself can only say
  * "total RAM", so the coordinator asks the app for live available memory before planning.
  */
-class StatusServer(private val port: Int, private val status: () -> JSONObject) {
+class StatusServer(
+    private val port: Int,
+    /** Query parameters of the request and the caller's address. */
+    private val status: (query: Map<String, String>, remote: String) -> JSONObject,
+) {
     @Volatile private var socket: ServerSocket? = null
 
     fun start() {
@@ -37,7 +41,11 @@ class StatusServer(private val port: Int, private val status: () -> JSONObject) 
         s.soTimeout = 3000
         val request = s.getInputStream().bufferedReader().readLine() ?: return
         val ok = request.startsWith("GET /status")
-        val body = if (ok) status().toString() else """{"error":"not found"}"""
+        val query = request.substringAfter("GET /status", "").substringBefore(' ').substringAfter('?', "")
+            .split('&').filter { '=' in it }
+            .associate { kv -> kv.substringBefore('=').let(::decode) to kv.substringAfter('=').let(::decode) }
+        val remote = (s.remoteSocketAddress as? InetSocketAddress)?.address?.hostAddress ?: ""
+        val body = if (ok) status(query, remote).toString() else """{"error":"not found"}"""
         val bytes = body.toByteArray()
         s.getOutputStream().apply {
             write(
@@ -52,8 +60,11 @@ class StatusServer(private val port: Int, private val status: () -> JSONObject) 
     }
 
     companion object {
-        fun fetch(host: String, port: Int, connectTimeoutMs: Int = 2000): JSONObject? = runCatching {
-            val c = URL("http://$host:$port/status").openConnection() as HttpURLConnection
+        private fun decode(v: String) = runCatching { java.net.URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+
+        /** [query] e.g. "from=Pixel&using=1" (already encoded). */
+        fun fetch(host: String, port: Int, connectTimeoutMs: Int = 2000, query: String = ""): JSONObject? = runCatching {
+            val c = URL("http://$host:$port/status" + (if (query.isNotEmpty()) "?$query" else "")).openConnection() as HttpURLConnection
             c.connectTimeout = connectTimeoutMs
             c.readTimeout = 2000
             try { JSONObject(c.inputStream.bufferedReader().readText()) } finally { c.disconnect() }

@@ -44,6 +44,12 @@ Phone control on Android 13+: sideloaded apps must first get App info → ⋮ �
 settings* before Settings › Accessibility lets you enable "PocketCluster agent". With a remote
 endpoint, what is on screen is sent to that server.
 
+A worker shows what it is doing at the top of its Cluster tab. The states are: waiting for a
+coordinator, coordinator connected, receiving model weights (MB and MB/s), model loaded, and
+computing (≈ steps/s). It also names the coordinator it lends to. The coordinator sees the same
+line per worker. RAM limits apply when a model is loaded: if you change one while the server runs,
+the Server tab lists what changed and offers **Restart server to apply**.
+
 Splitting adds capacity, not speed: tokens pass through the phones one after another.
 MoE models (e.g. Qwen3-30B-A3B) suit it best. The RPC protocol is unauthenticated — trusted
 networks only.

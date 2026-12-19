@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rokapps.pocketcluster.core.Cluster
 import com.rokapps.pocketcluster.core.DeviceInfo
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import kotlinx.coroutines.delay
 
 @Composable
@@ -59,6 +61,9 @@ fun ServerScreen(cluster: Cluster) {
     val livePlan = remember(model, peers, selected, ctxSize, tick) { cluster.currentPlan(model) }
     val plan = (state as? Cluster.ServerState.Ready)?.plan ?: livePlan
     val idle = role == Cluster.Role.Idle
+    val caps by cluster.caps.collectAsStateWithLifecycle()
+    // Limits, ticks and context changed while the model is loaded: they need a restart.
+    val pending = remember(state, peers, selected, caps, ctxSize, tick) { cluster.pendingChanges() }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -104,12 +109,27 @@ fun ServerScreen(cluster: Cluster) {
             }
         }
 
-        if (plan != null) Section("Memory plan") {
+        if (plan != null) Section(if (state is Cluster.ServerState.Ready) "Memory plan (as loaded)" else "Memory plan") {
+            if (pending.isNotEmpty() && state is Cluster.ServerState.Ready) {
+                Column(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f), RoundedCornerShape(10.dp)).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("Changed since the model was loaded", color = MaterialTheme.colorScheme.tertiary)
+                    pending.forEach { Muted("• $it") }
+                    Muted("llama.cpp fixes the split when it loads the model, so these apply after a restart.")
+                    Button(onClick = { cluster.restartServer() }) { Text("Restart server to apply") }
+                }
+            }
             plan.shares.forEach { s ->
+                val peer = peers.values.firstOrNull { !s.device.isLocal && it.rpcEndpoint == s.device.endpoint }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(s.device.label)
                         Muted("${s.device.endpoint} · lends ${mb(s.usableMb)}" + if (s.device.limited) " (RAM limit)" else "")
+                        peer?.activity?.takeIf { peer.online }?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
                     }
                     Text("${(s.fraction * 100).toInt()}% · ${mb(plan.loadMb(s))}")
                 }

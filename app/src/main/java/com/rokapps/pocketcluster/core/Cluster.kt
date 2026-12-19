@@ -66,7 +66,30 @@ class Cluster(private val ctx: Context) {
     private val _selected = MutableStateFlow(prefs.getStringSet("selected", emptySet())!!.toSet())
     val selected: StateFlow<Set<String>> = _selected.asStateFlow()
 
-    private val statusServer = StatusServer(Discovery.STATUS_PORT) { statusJson() }
+    private val statusServer = StatusServer(Discovery.STATUS_PORT) { q, remote -> statusJson(q, remote) }
+
+    private val _workerActivity = MutableStateFlow(WorkerActivity())
+    val workerActivity: StateFlow<WorkerActivity> = _workerActivity.asStateFlow()
+
+    /** Counters parsed from the worker's rpc-server log (GGML_RPC_DEBUG=1). */
+    private class RpcLog {
+        @Volatile var weightsMb = 0L
+        @Volatile var allocatedMb = 0L
+        @Volatile var computed = false
+        @Volatile var cached = 0
+        @Volatile var lastStepAt = 0L
+        /** Timestamps of recent graph computes, for steps/s. */
+        val steps = java.util.concurrent.ConcurrentLinkedDeque<Long>()
+        fun reset() { weightsMb = 0; allocatedMb = 0; computed = false; cached = 0; lastStepAt = 0; steps.clear() }
+        fun stepsPerSec(now: Long): Double {
+            while (steps.peekFirst()?.let { now - it > 3000 } == true) steps.pollFirst()
+            return steps.size / 3.0
+        }
+    }
+    private val rpcLog = RpcLog()
+
+    /** "Name (ip)" of the coordinator that last said it uses this worker, and when. */
+    @Volatile private var coordinatorSeen: Pair<String, Long>? = null
 
     var deviceName: String
         get() = prefs.getString("name", null) ?: DeviceInfo.model()
@@ -107,6 +130,10 @@ class Cluster(private val ctx: Context) {
     private val manualPeers get() = prefs.getStringSet("manual", emptySet())!!.toSet()
 
     init {
+        discovery.statusQuery = { p ->
+            val using = _role.value == Role.Coordinator && activePlan?.shares?.any { it.device.endpoint == p.rpcEndpoint } == true
+            "from=" + java.net.URLEncoder.encode(deviceName, "UTF-8") + "&using=" + (if (using) "1" else "0")
+        }
         PidFile.killStrays(ctx)
         discovery.start(manualPeers)
     }
@@ -117,14 +144,38 @@ class Cluster(private val ctx: Context) {
         if (_role.value != Role.Idle) return
         _role.value = Role.Worker
         _workerClients.value = 0
-        worker.start(ctx, listOf(
-            NativeBinaries.rpcServer(ctx).path,
-            "-H", "0.0.0.0", "-p", Discovery.RPC_PORT.toString(),
-            "-c",
-        )) { line ->
+        rpcLog.reset()
+        coordinatorSeen = null
+        _workerActivity.value = WorkerActivity(WorkerActivity.Phase.Starting)
+        worker.start(
+            ctx, listOf(
+                NativeBinaries.rpcServer(ctx).path,
+                "-H", "0.0.0.0", "-p", Discovery.RPC_PORT.toString(),
+                "-c",
+            ),
+            // Level 1: connections, buffer allocations, graph computes. No per-tensor/per-token spam.
+            extraEnv = mapOf("GGML_RPC_DEBUG" to "1"),
+            keepInLog = { line -> RPC_CHATTER.none { line.startsWith(it) } },
+        ) { line ->
             when {
                 "Accepted client connection" in line -> _workerClients.update { it + 1 }
-                "Client connection closed" in line -> _workerClients.update { (it - 1).coerceAtLeast(0) }
+                "Client connection closed" in line -> {
+                    _workerClients.update { (it - 1).coerceAtLeast(0) }
+                    // rpc-server frees a client's buffers when it goes away.
+                    if (_workerClients.value == 0) rpcLog.reset()
+                }
+                line.startsWith("[alloc_buffer]") -> WorkerActivity.allocMb(line)?.let { mb ->
+                    if (rpcLog.weightsMb == 0L) rpcLog.weightsMb = mb // weights come first, then KV + compute
+                    rpcLog.allocatedMb += mb
+                }
+                line.startsWith("[set_tensor] saved to") -> rpcLog.cached++
+                // One line per step (≈ per token) at debug level 1: compute, or recompute of a cached graph.
+                line.startsWith("[graph_compute]") || line.startsWith("[graph_recompute]") -> {
+                    val now = System.currentTimeMillis()
+                    rpcLog.computed = true
+                    rpcLog.lastStepAt = now
+                    rpcLog.steps.addLast(now)
+                }
             }
         }
         val status = runCatching { statusServer.start() }
@@ -141,6 +192,33 @@ class Cluster(private val ctx: Context) {
             worker.state.first { it is NativeProcess.State.Exited }
             if (_role.value == Role.Worker) stopWorker()
         }
+        monitorJob?.cancel()
+        monitorJob = scope.launch { monitorWorker() }
+    }
+
+    private var monitorJob: kotlinx.coroutines.Job? = null
+
+    /** Once a second while the worker runs: log counters + /proc sample → [workerActivity]. */
+    private suspend fun monitorWorker() {
+        var sampler: ProcSampler? = null
+        while (_role.value == Role.Worker) {
+            val pid = worker.pid
+            if (pid > 0 && sampler == null) sampler = ProcSampler(pid)
+            val sample = sampler?.sample()
+            val seen = coordinatorSeen?.takeIf { System.currentTimeMillis() - it.second < COORDINATOR_SEEN_MS }?.first
+            _workerActivity.update { prev ->
+                WorkerActivity.next(
+                    prev, alive = worker.isAlive, exitedWithError = worker.state.value is NativeProcess.State.Exited,
+                    clients = _workerClients.value, weightsMb = rpcLog.weightsMb, allocatedMb = rpcLog.allocatedMb,
+                    computedOnce = rpcLog.computed, heldMb = sample?.rssMb ?: prev.heldMb,
+                    rateMbps = sample?.rateMbps ?: 0.0, cores = sample?.cores ?: 0.0,
+                    cached = rpcLog.cached, coordinator = seen,
+                    lastStepAt = rpcLog.lastStepAt, stepsPerSec = rpcLog.stepsPerSec(System.currentTimeMillis()),
+                )
+            }
+            delay(1000)
+        }
+        _workerActivity.update { it.copy(phase = WorkerActivity.Phase.Stopped, clients = 0) }
     }
 
     fun stopWorker() = scope.launch {
@@ -228,10 +306,52 @@ class Cluster(private val ctx: Context) {
 
     // ---------------- coordinator ----------------
 
+    /** The plan and context the running (or loading) server was started with. */
+    @Volatile var activePlan: Planner.Plan? = null
+        private set
+    @Volatile private var activeCtx = 0
+    @Volatile private var activeModel: LocalModel? = null
+
+    /**
+     * Settings changed since the model was loaded, as readable lines ("Samsung: limit 2.0 GB → 1.0 GB").
+     * They only take effect on a restart: llama.cpp fixes the split at load time.
+     */
+    fun pendingChanges(): List<String> {
+        val plan = activePlan ?: return emptyList()
+        val out = mutableListOf<String>()
+        fun lim(v: Long) = if (v > 0) mbLabel(v) else "max"
+        val local = plan.shares.firstOrNull { it.device.isLocal }?.device
+        if (local != null && local.limitMb != ownLimitMb) out += "This phone: limit ${lim(local.limitMb)} → ${lim(ownLimitMb)}"
+        val inPlan = plan.shares.filter { !it.device.isLocal }.associateBy { it.device.endpoint }
+        val wanted = selectedPeers().filter { it.online && it.isWorker }
+        for (p in wanted) {
+            val now = Planner.combineLimits(p.limitMb, _caps.value[p.id] ?: 0)
+            val share = inPlan[p.rpcEndpoint]
+            if (share == null) out += "${p.name}: added"
+            else if (share.device.limitMb != now) out += "${p.name}: limit ${lim(share.device.limitMb)} → ${lim(now)}"
+            // The worker app was restarted: it no longer holds its part, so requests will fail.
+            if (share != null && _serverState.value is ServerState.Ready && p.activityPhase == WorkerActivity.Phase.Waiting.name)
+                out += "${p.name}: worker restarted and lost its part of the model"
+        }
+        val wantedEndpoints = wanted.map { it.rpcEndpoint }.toSet()
+        inPlan.values.filter { it.device.endpoint !in wantedEndpoints }.forEach { out += "${it.device.label}: unticked or offline" }
+        if (activeCtx != 0 && activeCtx != contextSize) out += "Context: $activeCtx → $contextSize tokens"
+        return out
+    }
+
+    /** Stops the server and loads the same model again with the current limits. */
+    fun restartServer() = scope.launch {
+        val model = activeModel ?: return@launch
+        stopProcesses()
+        _serverState.value = ServerState.Off
+        startServer(model)
+    }
+
     fun startServer(model: LocalModel) {
         if (_role.value != Role.Idle) return
         _role.value = Role.Coordinator
         lastModel = model.name
+        activeModel = model
         ClusterService.sync(ctx)
         scope.launch(Dispatchers.IO) {
             try {
@@ -251,6 +371,8 @@ class Cluster(private val ctx: Context) {
             return fail("Not reachable as workers: ${unreachable.joinToString { it.name }}. Start them as workers or deselect them.")
         }
         val plan = currentPlan(model)!!
+        activePlan = plan
+        activeCtx = contextSize
         if (!plan.fits) {
             return fail("Model needs ~${plan.neededMb} MB but the selected phones can lend ${plan.usableMb} MB. Add workers or pick a smaller model.")
         }
@@ -304,6 +426,8 @@ class Cluster(private val ctx: Context) {
     }
 
     private suspend fun stopProcesses() {
+        activePlan = null
+        activeCtx = 0
         server.stop()
         localRpc.stop()
         if (_role.value == Role.Coordinator) _role.value = Role.Idle
@@ -330,7 +454,9 @@ class Cluster(private val ctx: Context) {
         runCatching { Socket().use { it.connect(InetSocketAddress(host, port), 1500) }; true }.getOrDefault(false)
     }
 
-    private fun statusJson() = JSONObject().apply {
+    private fun statusJson(query: Map<String, String> = emptyMap(), remote: String = "") = JSONObject().apply {
+        // A coordinator polling with using=1 has this phone in its running plan.
+        if (query["using"] == "1") coordinatorSeen = "${query["from"] ?: "a coordinator"} ($remote)" to System.currentTimeMillis()
         val mem = DeviceInfo.memory(ctx)
         put("app", "PocketCluster")
         put("name", deviceName)
@@ -342,6 +468,11 @@ class Cluster(private val ctx: Context) {
         put("soc", DeviceInfo.soc())
         put("clients", _workerClients.value)
         put("limitMb", ownLimitMb)
+        if (_role.value == Role.Worker) _workerActivity.value.let {
+            put("activity", it.summary)
+            put("activityPhase", it.phase.name)
+            put("heldMb", it.heldMb)
+        }
     }
 
     val needsForeground get() = _role.value != Role.Idle || models.busy
@@ -353,6 +484,11 @@ class Cluster(private val ctx: Context) {
 
     companion object {
         const val LOCAL_RPC_PORT = 28053
+        private const val COORDINATOR_SEEN_MS = 20_000L
+        /** rpc-server debug lines that are parsed but not worth showing in the worker log. */
+        private val RPC_CHATTER = listOf("[accept]", "[hello]", "[rpc_serve_client]", "recv returned", "[~impl]", "[set_tensor]",
+            "[graph_compute]", "[graph_recompute]", "[alloc_buffer]")
+        private fun mbLabel(v: Long) = if (v >= 1024) "%.1f GB".format(java.util.Locale.US, v / 1024.0) else "$v MB"
     }
 }
 

@@ -50,6 +50,19 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
   as `limitMb` in `/status`); the coordinator can further cap each worker (`Cluster.setPeerCap`).
   `Planner.combineLimits` takes the stricter. Enforcement is via the plan/`--tensor-split` only —
   rpc-server itself has no memory flag, so a non-PocketCluster coordinator could ignore it.
+- Limits only take effect at load time (llama.cpp fixes the split). `Cluster.activePlan` keeps the plan
+  the server was started with; `pendingChanges()` diffs it against current limits, ticks and context
+  (and flags a worker that reports phase Waiting while the server is Ready: it restarted and lost its
+  part). The Server tab shows that diff with "Restart server to apply" (`restartServer()`).
+- Limit sliders span usable *total* RAM, not free RAM. Free RAM falls once a model is loaded; with a
+  free-RAM range the slider shrank under a saved limit and reset itself mid-drag every 3 s.
+- Worker status (`WorkerMonitor.kt`): rpc-server runs with `GGML_RPC_DEBUG=1`. That logs connects,
+  `[alloc_buffer] … size: 604.15 MiB` (the first after a connect = weights, then KV + compute) and one
+  `[graph_compute]`/`[graph_recompute]` line per step. These lines are parsed but hidden from the log.
+  Receive progress = process RSS growth since the weights buffer was allocated (there's no per-tensor
+  line); RSS starts at ~100 MB of libraries. Computing = a step line in the last 1.5 s (CPU alone was
+  0.5 cores for a 23% share: too close to call). `/status` carries `activity` + `activityPhase`;
+  coordinators poll with `?from=<name>&using=1`, so a worker can say who it lends to.
 - Split GGUFs: all parts are downloaded flat into `models/`; llama-server gets part 1 and finds the
   rest by name. `LocalModel` groups parts; incomplete sets are flagged.
 - Ports are deliberately below 32768 (status 28051, worker RPC 28052, local RPC 28053, API 8080):

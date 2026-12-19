@@ -443,3 +443,51 @@ Also verified: instructions edit → pref stored + "Customized"; Reset → pref 
 ### Media
 - `assets/v0.7-agent-sh-greet-success.png`: the run that finally worked.
 - `assets/v0.7-agent-instructions-setup.png`: Setup → Agent instructions.
+
+## 2026-12-19 — v0.8.0: limits that visibly apply, and a worker that says what it's doing
+
+User: "Changing limits on cluster screen a lot of times doesnt represent on server tab. On worker
+phone, show more statuses, like downloading model etc"
+
+### Why limits "didn't show"
+- With the server stopped they did: a cap set on the Pixel for the S22 showed on the Server tab at once
+  (checked: 2.0 GB owner limit → 1.0 GB cap → "lends 1.0 GB (RAM limit)").
+- With the server running, the Server tab shows `Ready.plan`, the plan the model was loaded with, and
+  llama.cpp can't change a split without reloading. Nothing said so. Now a banner lists what changed
+  ("sdk_gphone64: limit 512 MB → 1.3 GB", "context 4096 → 8192", "added/unticked") and offers
+  **Restart server to apply**.
+- The slider range was *free* RAM. On a worker that has loaded a model, free RAM drops (the S22 went
+  from 2.8 to 2.1 GB), so a saved 2.0 GB limit showed clamped, and the range (and so the remembered
+  position) changed every 3 s while dragging. It now spans usable total RAM.
+- Bonus found while testing: reinstalling or restarting a worker leaves the coordinator "Serving" with
+  a hole in the model. The worker now reports `activityPhase` in /status, so the banner also says
+  "worker restarted and lost its part of the model".
+
+### Worker statuses: what rpc-server can tell you
+rpc-server b13468 has `GGML_RPC_DEBUG` (0–3). I captured level-1 output on the Pixel from adb shell
+(run-as can't read the model on /sdcard):
+```
+[alloc_buffer] device: 0, size: 604.15 MiB -> remote_ptr: 0xb4…, remote_size: 604.15 MiB   ← weights
+[set_tensor] saved to '/data/local/tmp/cache-test/rpc/af5cacc7cff12411'
+[alloc_buffer] device: 0, size: 112.00 MiB …   ← KV cache
+[alloc_buffer] device: 0, size: 23.01 MiB …    ← compute
+[graph_compute] device: 0, uid: 24, n_nodes: 985, n_tensors: 1357   ← warm-up
+```
+There is no line per received tensor, so receive progress comes from the process's RSS
+(`/proc/<pid>/status`, same uid). Progress must count growth since the weights buffer was allocated:
+the first version said "≈ 358 MB of 253 MB", because the process already holds ~100 MB of libraries.
+
+"Computing" was first based on CPU time. A worker holding 23% of a 0.6B model used ~0.5 cores while
+generating, right at the threshold, so it showed "idle" mid-generation. The source shows
+`[graph_recompute]` logged at level 1 once per step. Counting those gives "≈ 8.7 steps/s", which
+matches the server's 9.4 tok/s.
+
+Verified on the Pixel (coordinator) + emulator (worker over adb tunnels), with the worker cache cleared:
+Waiting → Receiving "≈ 158 MB of 253 MB · 36 MB/s · saving to tensor cache" → Computing (warm-up) →
+Model loaded · idle → Computing "≈ 8.7 steps/s" during a 150-token request → idle. The coordinator's
+Cluster and Server tabs show the same line per worker, and the worker shows "Lending to Google
+Pixel 4 (127.0.0.1)" (via the tunnel, so localhost).
+
+### Media
+- `assets/v0.8-worker-status-card.png`
+- `assets/v0.8-server-limits-changed-banner.png`

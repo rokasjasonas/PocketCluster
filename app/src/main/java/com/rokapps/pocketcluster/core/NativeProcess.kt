@@ -50,14 +50,26 @@ class NativeProcess(val label: String, private val scope: CoroutineScope) {
 
     val isAlive: Boolean get() = process?.isAlive == true
 
-    fun start(ctx: Context, command: List<String>, onLine: (String) -> Unit = {}) {
+    /** OS pid of the running process, or -1. */
+    val pid: Int get() = process?.let { pidOf(it) } ?: -1
+
+    /**
+     * [extraEnv] is added to [NativeBinaries.env]. Lines for which [keepInLog] is false are still
+     * passed to [onLine] but not shown (rpc-server's debug output is mostly connection chatter).
+     */
+    fun start(
+        ctx: Context, command: List<String>,
+        extraEnv: Map<String, String> = emptyMap(),
+        keepInLog: (String) -> Boolean = { true },
+        onLine: (String) -> Unit = {},
+    ) {
         check(!isAlive) { "$label already running" }
         stopping = false
         _log.value = listOf("$ " + command.joinToString(" ") { if (' ' in it) "'$it'" else it })
         val pb = ProcessBuilder(command)
             .directory(ctx.filesDir)
             .redirectErrorStream(true)
-        pb.environment().putAll(NativeBinaries.env(ctx))
+        pb.environment().putAll(NativeBinaries.env(ctx) + extraEnv)
         val p = pb.start()
         process = p
         PidFile.add(ctx, pidOf(p))
@@ -69,7 +81,7 @@ class NativeProcess(val label: String, private val scope: CoroutineScope) {
             try {
                 p.inputStream.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
-                        append(line)
+                        if (keepInLog(line)) append(line)
                         runCatching { onLine(line) }
                     }
                 }

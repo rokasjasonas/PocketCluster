@@ -38,6 +38,10 @@ data class Peer(
     val soc: String? = null,
     /** RAM limit the phone's owner set on that phone (0 = none). */
     val limitMb: Long = 0,
+    /** What the worker says it is doing ("Receiving model weights 40%"), null on older versions. */
+    val activity: String? = null,
+    /** [WorkerActivity.Phase] name, null on older versions. */
+    val activityPhase: String? = null,
     val online: Boolean = false,
     val manual: Boolean = false,
 ) {
@@ -171,11 +175,14 @@ class Discovery(private val ctx: Context, private val scope: CoroutineScope) {
         }.awaitAll().filterNotNull()
     }
 
+    /** Query sent with each /status poll: tells a worker who is asking and whether it is in use. */
+    var statusQuery: (Peer) -> String = { "" }
+
     fun refreshAll() = _peers.value.keys.forEach { refresh(it) }
 
     private fun refresh(id: String) {
         val p = _peers.value[id] ?: return
-        val s = StatusServer.fetch(p.host, p.statusPort)
+        val s = StatusServer.fetch(p.host, p.statusPort, query = runCatching { statusQuery(p) }.getOrDefault(""))
         _peers.update { m ->
             val cur = m[id] ?: return@update m
             m + (id to if (s == null) cur.copy(online = false) else cur.copy(
@@ -186,6 +193,8 @@ class Discovery(private val ctx: Context, private val scope: CoroutineScope) {
                 role = s.optString("role"),
                 soc = s.optString("soc"),
                 limitMb = s.optLong("limitMb", 0),
+                activity = s.optString("activity").takeIf { it.isNotEmpty() },
+                activityPhase = s.optString("activityPhase").takeIf { it.isNotEmpty() },
                 online = true,
             ))
         }

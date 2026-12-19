@@ -38,6 +38,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rokapps.pocketcluster.core.Cluster
 import com.rokapps.pocketcluster.core.DeviceInfo
 import com.rokapps.pocketcluster.core.Planner
+import com.rokapps.pocketcluster.core.WorkerActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.delay
 
 @SuppressLint("BatteryLife")
@@ -47,8 +54,17 @@ fun ClusterScreen(cluster: Cluster) {
     val role by cluster.role.collectAsStateWithLifecycle()
     val peers by cluster.discovery.peers.collectAsStateWithLifecycle()
     val selected by cluster.selected.collectAsStateWithLifecycle()
-    val clients by cluster.workerClients.collectAsStateWithLifecycle()
     val caps by cluster.caps.collectAsStateWithLifecycle()
+    val activity by cluster.workerActivity.collectAsStateWithLifecycle()
+    val serverState by cluster.serverState.collectAsStateWithLifecycle()
+    // Limits only take effect when a model is loaded; say so where they are changed.
+    val applyLater = when {
+        role == Cluster.Role.Coordinator && serverState !is Cluster.ServerState.Off && serverState !is Cluster.ServerState.Failed ->
+            "The server is running: limit changes apply after \"Restart server\" on the Server tab."
+        role == Cluster.Role.Worker && activity.weightsMb > 0 ->
+            "A model is loaded here: a new limit applies the next time the coordinator loads it."
+        else -> null
+    }
     var mem by remember { mutableStateOf(DeviceInfo.memory(ctx)) }
     var cacheBytes by remember { mutableLongStateOf(cluster.workerCacheBytes()) }
     LaunchedEffect(Unit) {
@@ -59,6 +75,9 @@ fun ClusterScreen(cluster: Cluster) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // A worker's owner opens the app to see what the phone is doing: put that first.
+        if (role == Cluster.Role.Worker) WorkerStatusCard(activity)
+
         Section("This phone") {
             var name by remember { mutableStateOf(cluster.deviceName) }
             OutlinedTextField(
@@ -71,10 +90,14 @@ fun ClusterScreen(cluster: Cluster) {
             RamLimitSlider(
                 label = "Max RAM this phone lends",
                 limitMb = limit,
-                maxMb = Planner.usableMb(mem.availMb, false), // slider spans what is actually available
+                // Span TOTAL RAM, not free RAM: free RAM drops once a model is loaded, which used to
+                // shrink the slider under a saved limit (it then showed less than was stored) and
+                // reset it mid-drag every few seconds.
+                maxMb = Planner.usableMb(mem.totalMb, false),
                 autoMb = Planner.usableMb(mem.availMb, false),
             ) { limit = it; cluster.ownLimitMb = it }
             Muted("Applies as a worker and as the coordinator. Coordinators never place more than this here.")
+            applyLater?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
             FreeRamControl(onFreed = { mem = DeviceInfo.memory(ctx) })
             DeviceInfo.addresses().forEach { Muted("${it.label}: ${it.ip}") }
             val pm = ctx.getSystemService(PowerManager::class.java)
@@ -89,7 +112,7 @@ fun ClusterScreen(cluster: Cluster) {
             Muted("A worker lends this phone's RAM and CPU to a coordinator on the same network. Keep it plugged in.")
             when (role) {
                 Cluster.Role.Worker -> {
-                    Text(if (clients > 0) "Lending to a coordinator" else "Waiting for a coordinator…", color = MaterialTheme.colorScheme.primary)
+                    Text("Running as a worker · status at the top of this tab", color = MaterialTheme.colorScheme.primary)
                     OutlinedButton(onClick = { cluster.stopWorker() }) { Text("Stop worker") }
                 }
                 Cluster.Role.Coordinator -> Muted("This phone is the coordinator. Stop the server to use it as a worker.")
@@ -137,6 +160,7 @@ fun ClusterScreen(cluster: Cluster) {
                             else -> p.role ?: "?"
                         }
                         Muted("${p.host} · $state" + (p.soc?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""))
+                        if (p.online && p.activity != null) Text(p.activity, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         val limits = listOfNotNull(
                             p.limitMb.takeIf { it > 0 }?.let { "owner limit ${mb(it)}" },
                             cap.takeIf { it > 0 }?.let { "your cap ${mb(it)}" },
@@ -150,9 +174,10 @@ fun ClusterScreen(cluster: Cluster) {
                     RamLimitSlider(
                         label = "Use at most",
                         limitMb = cap,
-                        maxMb = Planner.usableMb(p.availMb ?: 0, false),
+                        maxMb = Planner.usableMb(p.totalMb ?: p.availMb ?: 0, false),
                         autoMb = Planner.usableMb(p.availMb ?: 0, false),
                     ) { cluster.setPeerCap(p.id, it) }
+                    applyLater?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
                 }
             }
             var addr by remember { mutableStateOf("") }
@@ -164,5 +189,40 @@ fun ClusterScreen(cluster: Cluster) {
                 Button(onClick = { cluster.addManualPeer(addr); addr = "" }, enabled = addr.isNotBlank()) { Text("Add") }
             }
         }
+    }
+}
+
+/** The worker's live state: phase, receive progress, memory/CPU, and who it is lending to. */
+@Composable
+private fun WorkerStatusCard(a: WorkerActivity) {
+    val now by produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }
+    val busy = a.phase in setOf(WorkerActivity.Phase.Starting, WorkerActivity.Phase.Connected, WorkerActivity.Phase.Receiving, WorkerActivity.Phase.Computing)
+    Column(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            if (busy) Spacer(Modifier.width(8.dp))
+            Text(
+                a.headline, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                color = if (a.phase == WorkerActivity.Phase.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            )
+            Muted(elapsed(now - a.since))
+        }
+        a.progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
+        if (a.detail.isNotEmpty()) Muted(a.detail)
+        val coordinator = a.coordinator
+        if (coordinator != null) Muted("Lending to $coordinator")
+        else if (a.clients > 0) Muted("${a.clients} coordinator connection(s)")
+    }
+}
+
+private fun elapsed(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return when {
+        s < 60 -> "${s}s"
+        s < 3600 -> "${s / 60} min"
+        else -> "${s / 3600} h ${s % 3600 / 60} min"
     }
 }
