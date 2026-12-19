@@ -18,7 +18,6 @@ import com.rokapps.pocketcluster.MainActivity
 import com.rokapps.pocketcluster.PocketApp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -49,20 +48,14 @@ class ClusterService : Service() {
             .createWifiLock(mode, "PocketCluster:net").apply { acquire() }
 
         val cluster = (application as PocketApp).cluster
+        // Live status: what a worker is doing (receiving / computing), the server's state, heat.
         watch = cluster.scope.launch {
-            combine(cluster.role, cluster.serverState, cluster.workerClients, cluster.models.transfers) { role, server, clients, transfers ->
-                when {
-                    role == Cluster.Role.Worker -> "Worker · lending RAM" + if (clients > 0) " · coordinator connected" else ""
-                    role == Cluster.Role.Coordinator -> when (server) {
-                        is Cluster.ServerState.Ready -> "Serving ${server.model} on :${cluster.serverPort}"
-                        is Cluster.ServerState.Loading -> server.step
-                        else -> "Coordinator"
-                    }
-                    transfers.isNotEmpty() -> "Downloading ${transfers.values.first().name} " +
-                        "${(transfers.values.first().fraction * 100).toInt()}%"
-                    else -> "Idle"
-                }
-            }.collect { text -> nm.notify(NOTIFICATION_ID, notification(text)) }
+            var last: Pair<String, String?>? = null
+            while (true) {
+                val content = statusText(cluster)
+                if (content != last) { nm.notify(NOTIFICATION_ID, notification(content.first, content.second)); last = content }
+                delay(2000)
+            }
         }
         // The service decides itself when to stop. Stopping it from outside right after
         // startForegroundService() — before startForeground() ran — crashes the app.
@@ -87,6 +80,30 @@ class ClusterService : Service() {
         return START_NOT_STICKY
     }
 
+    /** Title line + optional detail line for the ongoing notification. */
+    private fun statusText(cluster: Cluster): Pair<String, String?> {
+        val role = cluster.role.value
+        val health = DeviceInfo.health(this)
+        val heat = health.takeIf { it.hot }?.let { "Hot (${it.label}): slowing down" }
+        val transfers = cluster.models.transfers.value
+        val (title, detail) = when {
+            role == Cluster.Role.Worker -> cluster.workerActivity.value.let { a ->
+                ("Worker · " + a.summary) to listOfNotNull(a.detail.ifEmpty { null }, cluster.coordinatorName()?.let { "Lending to $it" }).joinToString(" · ").ifEmpty { null }
+            }
+            role == Cluster.Role.Coordinator -> when (val s = cluster.serverState.value) {
+                is Cluster.ServerState.Ready -> "Serving ${s.model.removeSuffix(".gguf")}" to
+                    (listOf("port ${cluster.serverPort}", "${s.plan.shares.size} device(s)") + listOfNotNull(s.note)).joinToString(" · ")
+                is Cluster.ServerState.Loading -> "Loading model" to s.step
+                is Cluster.ServerState.Failed -> "Server failed" to s.reason
+                else -> "Coordinator" to null
+            }
+            transfers.isNotEmpty() -> "Downloading ${transfers.values.first().name}" to
+                "${(transfers.values.first().fraction * 100).toInt()}%"
+            else -> "Idle" to null
+        }
+        return title to (listOfNotNull(heat, detail).joinToString(" · ").ifEmpty { null })
+    }
+
     private fun goForeground(text: String) = ServiceCompat.startForeground(
         this, NOTIFICATION_ID, notification(text),
         if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
@@ -103,14 +120,15 @@ class ClusterService : Service() {
         super.onDestroy()
     }
 
-    private fun notification(text: String): Notification {
+    private fun notification(text: String, detail: String? = null): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("PocketCluster")
-            .setContentText(text)
+            .setContentTitle(text)
+            .setContentText(detail ?: "PocketCluster")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail ?: "PocketCluster"))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)

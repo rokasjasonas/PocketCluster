@@ -58,3 +58,100 @@ class PlannerTest {
         assertEquals(0, Planner.combineLimits(0, 0))
     }
 }
+
+class ExactPlannerTest {
+    private val mb = 1024L * 1024
+
+    /** 28 equal layers of 20 MB, 2 KV heads... roughly Qwen3 0.6B Q8 shaped. */
+    private fun layout(n: Int = 28, layerMb: Long = 15, outMb: Long = 155, inMb: Long = 155) = ModelLayout(
+        layerBytes = List(n) { layerMb * mb }, outputBytes = outMb * mb, inputBytes = inMb * mb,
+        kvElemsPerToken = List(n) { 2048L }, vocabSize = 151936, arch = "qwen3",
+    )
+
+    private fun local(avail: Long, limit: Long = 0) = Planner.Device("me", "127.0.0.1:28053", avail, true, limit)
+    private fun worker(i: Int, avail: Long, limit: Long = 0) = Planner.Device("w$i", "10.0.0.$i:28052", avail, false, limit)
+
+    /** What llama.cpp b13468 does with --tensor-split (float math, upper_bound), per layer, plus the output layer. */
+    private fun llamaAssign(weights: List<Long>, nLayer: Int): List<Int> {
+        val splits = FloatArray(weights.size)
+        var sum = 0f
+        weights.forEachIndexed { i, w -> sum += w.toFloat(); splits[i] = sum }
+        for (i in splits.indices) splits[i] = splits[i] / sum
+        val act = nLayer + 1
+        return (0..nLayer).map { il ->
+            val v = il.toFloat() / act
+            splits.indexOfFirst { it > v }.let { if (it < 0) splits.size else it }
+        }
+    }
+
+    private fun assertMatchesLlama(plan: Planner.Plan, n: Int) {
+        val dev = llamaAssign(plan.shares.map { it.weight }, n)
+        plan.shares.forEachIndexed { j, s ->
+            val mine = (0 until n).filter { dev[it] == j }
+            assertEquals("device $j layers", s.layers?.toList() ?: emptyList<Int>(), mine)
+        }
+        assertEquals("output on last device", plan.shares.size - 1, dev[n])
+    }
+
+    @Test fun `weights reproduce the planned layer assignment in llama_cpp`() {
+        for (n in listOf(1, 2, 7, 28, 48, 61, 94)) {
+            for (avails in listOf(listOf(3000L, 3000L), listOf(2500L, 6000L, 1200L), listOf(8000L, 900L, 900L, 5000L))) {
+                val devices = avails.mapIndexed { i, a -> if (i == 0) local(a) else worker(i, a) }
+                val plan = Planner.plan(devices, layout(n, layerMb = 4000L / n), Planner.Options(4096))
+                assertMatchesLlama(plan, n)
+            }
+        }
+    }
+
+    @Test fun `loads add up and fit`() {
+        val plan = Planner.plan(listOf(local(3000), worker(1, 3000)), layout(), Planner.Options(4096))
+        assertTrue(plan.exact)
+        assertTrue(plan.fits)
+        assertEquals(28, plan.shares.sumOf { it.layers?.count() ?: 0 })
+        val (me, w) = plan.shares
+        assertTrue(w.hasOutput && !me.hasOutput)
+        // KV: 2048 elems × 2 bytes × 4096 tokens = 16 MiB per layer.
+        val expectedMe = 155 + Planner.HOST_COMPUTE_MB + Planner.COMPUTE_MB + me.layers!!.count() * (15 + 16)
+        assertEquals(expectedMe, me.loadMb)
+        val expectedW = 155 + Planner.COMPUTE_MB + w.layers!!.count() * (15 + 16)
+        assertEquals(expectedW, w.loadMb)
+    }
+
+    @Test fun `quantized KV shrinks the plan`() {
+        val devices = listOf(local(3000), worker(1, 3000))
+        val f16 = Planner.plan(devices, layout(), Planner.Options(32768))
+        val q8 = Planner.plan(devices, layout(), Planner.Options(32768, KvType.Q8_0))
+        assertTrue(q8.neededMb < f16.neededMb)
+        assertEquals(f16.kvMb / 2.0, q8.kvMb.toDouble(), f16.kvMb * 0.07)
+    }
+
+    @Test fun `a capped worker gets fewer layers and never more than its cap`() {
+        val plan = Planner.plan(listOf(local(4000), worker(1, 4000, limit = 400)), layout(), Planner.Options(4096))
+        assertTrue(plan.fits)
+        val w = plan.shares[1]
+        assertTrue(w.loadMb <= 400)
+        assertMatchesLlama(plan, 28)
+    }
+
+    @Test fun `too big for the pool reports the overloaded device`() {
+        val plan = Planner.plan(listOf(local(1500), worker(1, 1000)), layout(layerMb = 100), Planner.Options(4096))
+        assertTrue(!plan.fits)
+        assertTrue(plan.overloaded.isNotEmpty())
+    }
+
+    @Test fun `a worker with no room for a layer is dropped from the split`() {
+        val plan = Planner.plan(listOf(local(4000), worker(1, 500, limit = 100), worker(2, 4000)), layout(), Planner.Options(4096))
+        assertEquals(listOf("me", "w2"), plan.shares.map { it.device.label })
+        assertMatchesLlama(plan, 28)
+    }
+
+    @Test fun `draft model sits on the coordinator`() {
+        val draft = layout(n = 28, layerMb = 10, outMb = 50, inMb = 50)
+        val devices = listOf(local(4000), worker(1, 4000))
+        val without = Planner.plan(devices, layout(), Planner.Options(4096))
+        val with = Planner.plan(devices, layout(), Planner.Options(4096, draft = draft))
+        assertTrue(with.draftMb > 0)
+        assertTrue((with.shares[0].layers?.count() ?: 0) < without.shares[0].layers!!.count())
+        assertMatchesLlama(with, 28)
+    }
+}

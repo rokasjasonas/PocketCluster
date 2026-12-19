@@ -72,8 +72,24 @@ android {
         jniLibs { useLegacyPackaging = true }
     }
     buildFeatures { compose = true }
+    // One fixed signing key for every build, so an update installs over the previous version (and
+    // keeps its models and settings) whichever machine built it. Point the Gradle property
+    // `pocketcluster.keystore` (in ~/.gradle/gradle.properties, never in the repo) at a keystore
+    // with the standard debug passwords; without it the machine's own ~/.android/debug.keystore is used.
+    val fixedKeystore = providers.gradleProperty("pocketcluster.keystore").orNull?.let(::file)?.takeIf { it.exists() }
+    signingConfigs {
+        getByName("debug") {
+            if (fixedKeystore != null) {
+                storeFile = fixedKeystore
+                storePassword = providers.gradleProperty("pocketcluster.storePassword").orNull ?: "android"
+                keyAlias = providers.gradleProperty("pocketcluster.keyAlias").orNull ?: "androiddebugkey"
+                keyPassword = providers.gradleProperty("pocketcluster.keyPassword").orNull ?: "android"
+            }
+        }
+    }
     buildTypes {
-        getByName("release") { isMinifyEnabled = false }
+        getByName("debug") { signingConfig = signingConfigs.getByName("debug") }
+        getByName("release") { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11

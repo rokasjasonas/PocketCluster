@@ -42,6 +42,8 @@ data class Peer(
     val activity: String? = null,
     /** [WorkerActivity.Phase] name, null on older versions. */
     val activityPhase: String? = null,
+    /** Battery / temperature / throttling, null on older versions. */
+    val health: DeviceInfo.Health? = null,
     val online: Boolean = false,
     val manual: Boolean = false,
 ) {
@@ -195,6 +197,12 @@ class Discovery(private val ctx: Context, private val scope: CoroutineScope) {
                 limitMb = s.optLong("limitMb", 0),
                 activity = s.optString("activity").takeIf { it.isNotEmpty() },
                 activityPhase = s.optString("activityPhase").takeIf { it.isNotEmpty() },
+                health = if (s.has("thermal")) DeviceInfo.Health(
+                    batteryPct = s.optInt("batteryPct", -1),
+                    charging = s.optBoolean("charging"),
+                    tempC = s.optDouble("tempC").takeIf { !it.isNaN() },
+                    thermal = s.optInt("thermal", -1),
+                ) else null,
                 online = true,
             ))
         }

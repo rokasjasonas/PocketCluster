@@ -40,6 +40,7 @@ class Cluster(private val ctx: Context) {
 
     val discovery = Discovery(ctx, scope)
     val models = Models(ctx, scope)
+    val speedTest = SpeedTest(ctx)
 
     val worker = NativeProcess("worker", scope)
     val localRpc = NativeProcess("local-rpc", scope)
@@ -50,7 +51,8 @@ class Cluster(private val ctx: Context) {
     sealed interface ServerState {
         data object Off : ServerState
         data class Loading(val step: String) : ServerState
-        data class Ready(val model: String, val plan: Planner.Plan) : ServerState
+        /** [note]: what auto-recovery did, e.g. "Reloaded without Galaxy S9 (went offline)". */
+        data class Ready(val model: String, val plan: Planner.Plan, val note: String? = null) : ServerState
         data class Failed(val reason: String) : ServerState
     }
 
@@ -127,6 +129,30 @@ class Cluster(private val ctx: Context) {
         get() = prefs.getString("model", null)
         set(v) = prefs.edit().putString("model", v).apply()
 
+    /** KV cache type (`-ctk/-ctv`). Quantized types need flash attention, so they force it on. */
+    var kvType: KvType
+        get() = runCatching { KvType.valueOf(prefs.getString("kvType", null) ?: "F16") }.getOrDefault(KvType.F16)
+        set(v) = prefs.edit().putString("kvType", v.name).apply()
+
+    enum class FlashAttn(val flag: String) { Auto("auto"), On("on"), Off("off") }
+
+    var flashAttn: FlashAttn
+        get() = runCatching { FlashAttn.valueOf(prefs.getString("flashAttn", null) ?: "Auto") }.getOrDefault(FlashAttn.Auto)
+        set(v) = prefs.edit().putString("flashAttn", v.name).apply()
+
+    /** What is actually passed: quantized V cache only works with flash attention. */
+    val effectiveFlashAttn get() = if (kvType != KvType.F16) FlashAttn.On else flashAttn
+
+    /** Draft model name for speculative decoding (runs on this phone's CPU), null = off. */
+    var draftModel: String?
+        get() = prefs.getString("draftModel", null)
+        set(v) = prefs.edit().apply { if (v == null) remove("draftModel") else putString("draftModel", v) }.apply()
+
+    /** Reload with the remaining phones when a worker drops or llama-server dies. */
+    var autoRecover: Boolean
+        get() = prefs.getBoolean("autoRecover", true)
+        set(v) = prefs.edit().putBoolean("autoRecover", v).apply()
+
     private val manualPeers get() = prefs.getStringSet("manual", emptySet())!!.toSet()
 
     init {
@@ -136,6 +162,8 @@ class Cluster(private val ctx: Context) {
         }
         PidFile.killStrays(ctx)
         discovery.start(manualPeers)
+        // Read GGUF headers off the main thread so the Server tab's plan never waits on disk.
+        scope.launch(Dispatchers.IO) { models.local.collect { list -> list.forEach { layoutOf(it) } } }
     }
 
     // ---------------- worker ----------------
@@ -221,6 +249,9 @@ class Cluster(private val ctx: Context) {
         _workerActivity.update { it.copy(phase = WorkerActivity.Phase.Stopped, clients = 0) }
     }
 
+    /** The coordinator currently using this worker, if one said so recently. */
+    fun coordinatorName(): String? = coordinatorSeen?.takeIf { System.currentTimeMillis() - it.second < COORDINATOR_SEEN_MS }?.first
+
     fun stopWorker() = scope.launch {
         discovery.unregister()
         statusServer.stop()
@@ -291,18 +322,53 @@ class Cluster(private val ctx: Context) {
 
     fun selectedPeers(): List<Peer> = discovery.peers.value.values.filter { it.id in _selected.value }
 
-    fun currentPlan(model: LocalModel?): Planner.Plan? = model?.let { planFor(it.sizeBytes) }
+    /** GGUF layouts by "path:size:mtime"; null when the header could not be read. */
+    private val layouts = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<ModelLayout>>()
 
-    fun planFor(modelBytes: Long): Planner.Plan {
+    /** The model's tensor layout from its GGUF header (cached; a header read takes ~10–100 ms). */
+    fun layoutOf(model: LocalModel): ModelLayout? {
+        if (!model.complete) return null
+        val key = model.parts.joinToString("|") { "${it.path}:${it.length()}:${it.lastModified()}" }
+        return layouts.getOrPut(key) {
+            java.util.Optional.ofNullable(runCatching { ModelLayout.from(Gguf.read(model.parts)) }
+                .onFailure { android.util.Log.w("PocketCluster", "GGUF header of ${model.name}", it) }
+                .getOrNull()?.takeIf { it.nLayers > 0 })
+        }.orElse(null)
+    }
+
+    fun draftLocalModel(): LocalModel? = draftModel?.let { n -> models.local.value.firstOrNull { it.name == n } }
+
+    /** Why [draft] can't speed up [model] (different tokenizer), or null when it can. */
+    fun draftProblem(model: LocalModel, draft: LocalModel): String? {
+        if (draft.name == model.name) return "the draft is the model itself"
+        val a = layoutOf(model) ?: return null
+        val b = layoutOf(draft) ?: return "can't read the draft's GGUF header"
+        if (a.vocabSize > 0 && b.vocabSize > 0 && a.vocabSize != b.vocabSize)
+            return "different vocabulary (${b.vocabSize} vs ${a.vocabSize} tokens): pick a smaller model of the same family"
+        if (b.totalBytes >= a.totalBytes) return "the draft must be smaller than the model"
+        return null
+    }
+
+    private fun planDevices(): List<Planner.Device> {
         val mem = DeviceInfo.memory(ctx)
-        val devices = listOf(
+        return listOf(
             Planner.Device("$deviceName (this phone)", "127.0.0.1:$LOCAL_RPC_PORT", mem.availMb, true, ownLimitMb)
         ) + selectedPeers().filter { it.online && it.isWorker }.map {
             Planner.Device(it.name, it.rpcEndpoint, it.availMb ?: 0, false,
                 Planner.combineLimits(it.limitMb, _caps.value[it.id] ?: 0))
         }
-        return Planner.plan(devices, modelBytes, contextSize)
     }
+
+    /** Exact plan from the GGUF layout when the header is readable, else the size-based estimate. */
+    fun currentPlan(model: LocalModel?): Planner.Plan? {
+        model ?: return null
+        val layout = layoutOf(model) ?: return planFor(model.sizeBytes)
+        val draft = draftLocalModel()?.takeIf { draftProblem(model, it) == null }?.let { layoutOf(it) }
+        return Planner.plan(planDevices(), layout, Planner.Options(contextSize, kvType, draft))
+    }
+
+    /** Size-only estimate (used for capacity and for models whose header can't be read). */
+    fun planFor(modelBytes: Long): Planner.Plan = Planner.plan(planDevices(), modelBytes, contextSize)
 
     // ---------------- coordinator ----------------
 
@@ -311,6 +377,9 @@ class Cluster(private val ctx: Context) {
         private set
     @Volatile private var activeCtx = 0
     @Volatile private var activeModel: LocalModel? = null
+    @Volatile private var activeKv = KvType.F16
+    @Volatile private var activeFlash = FlashAttn.Auto
+    @Volatile private var activeDraft: String? = null
 
     /**
      * Settings changed since the model was loaded, as readable lines ("Samsung: limit 2.0 GB → 1.0 GB").
@@ -336,6 +405,9 @@ class Cluster(private val ctx: Context) {
         val wantedEndpoints = wanted.map { it.rpcEndpoint }.toSet()
         inPlan.values.filter { it.device.endpoint !in wantedEndpoints }.forEach { out += "${it.device.label}: unticked or offline" }
         if (activeCtx != 0 && activeCtx != contextSize) out += "Context: $activeCtx → $contextSize tokens"
+        if (activeKv != kvType) out += "KV cache: ${activeKv.flag} → ${kvType.flag}"
+        if (activeFlash != effectiveFlashAttn) out += "Flash attention: ${activeFlash.flag} → ${effectiveFlashAttn.flag}"
+        if (activeDraft != draftModel) out += "Draft model: ${activeDraft ?: "off"} → ${draftModel ?: "off"}"
         return out
     }
 
@@ -349,32 +421,55 @@ class Cluster(private val ctx: Context) {
 
     fun startServer(model: LocalModel) {
         if (_role.value != Role.Idle) return
+        recoveries.clear()
+        launchServer(model, recovering = null)
+    }
+
+    /** [recovering] = why auto-recovery restarts the server; unreachable workers are then skipped instead of fatal. */
+    private fun launchServer(model: LocalModel, recovering: String?) {
+        if (_role.value != Role.Idle) return
         _role.value = Role.Coordinator
         lastModel = model.name
         activeModel = model
         ClusterService.sync(ctx)
         scope.launch(Dispatchers.IO) {
             try {
-                runCoordinator(model)
+                runCoordinator(model, recovering)
             } catch (e: Exception) {
                 fail(e.message ?: e.javaClass.simpleName)
             }
         }
     }
 
-    private suspend fun runCoordinator(model: LocalModel) {
-        _serverState.value = ServerState.Loading("Checking workers")
+    private suspend fun runCoordinator(model: LocalModel, recovering: String?) {
+        _serverState.value = ServerState.Loading(if (recovering != null) "Recovering: $recovering" else "Checking workers")
         discovery.refreshAll()
         val peers = selectedPeers()
         val unreachable = peers.filter { !it.online || !it.isWorker || !tcpReachable(it.host, it.rpcPort) }
-        if (unreachable.isNotEmpty()) {
+        if (unreachable.isNotEmpty() && recovering == null) {
             return fail("Not reachable as workers: ${unreachable.joinToString { it.name }}. Start them as workers or deselect them.")
         }
-        val plan = currentPlan(model)!!
+        val skipped = unreachable.map { it.rpcEndpoint }.toSet()
+        val plan = currentPlan(model)!!.let { p ->
+            if (skipped.isEmpty()) p
+            // Recovery: plan again without the phones that are gone (currentPlan only drops offline ones).
+            else layoutOf(model)?.let { l ->
+                val draft = draftLocalModel()?.takeIf { draftProblem(model, it) == null }?.let { layoutOf(it) }
+                Planner.plan(planDevices().filter { it.endpoint !in skipped }, l, Planner.Options(contextSize, kvType, draft))
+            } ?: Planner.plan(planDevices().filter { it.endpoint !in skipped }, model.sizeBytes, contextSize)
+        }
         activePlan = plan
         activeCtx = contextSize
+        activeKv = kvType
+        activeFlash = effectiveFlashAttn
+        val draft = draftLocalModel()?.takeIf { draftProblem(model, it) == null }
+        activeDraft = draftModel
         if (!plan.fits) {
-            return fail("Model needs ~${plan.neededMb} MB but the selected phones can lend ${plan.usableMb} MB. Add workers or pick a smaller model.")
+            val why = if (plan.exact && plan.overloaded.isNotEmpty())
+                plan.overloaded.joinToString("; ") { "${it.device.label} would hold ${it.loadMb} MB of ${it.usableMb} MB" }
+            else "model needs ~${plan.neededMb} MB but the selected phones can lend ${plan.usableMb} MB"
+            val lead = if (recovering != null) "Could not recover ($recovering): " else ""
+            return fail("$lead${why.replaceFirstChar { it.uppercase() }}. Add workers, lower the context, quantize the KV cache or pick a smaller model.")
         }
 
         _serverState.value = ServerState.Loading("Starting local worker")
@@ -383,6 +478,17 @@ class Cluster(private val ctx: Context) {
 
         _serverState.value = ServerState.Loading("Loading model across ${plan.shares.size} device(s)")
         var rpcError: String? = null
+        val extra = buildList {
+            add("-fa"); add(effectiveFlashAttn.flag)
+            if (kvType != KvType.F16) { add("-ctk"); add(kvType.flag); add("-ctv"); add(kvType.flag) }
+            if (draft != null) {
+                // The draft runs on this phone's CPU inside llama-server: over RPC every drafted token
+                // would cost a network round trip, which is exactly what drafting is meant to save.
+                addAll(listOf("-md", draft.file.path, "-devd", "none", "--spec-type", "draft-simple",
+                    "--spec-draft-n-max", DRAFT_MAX.toString()))
+                if (kvType != KvType.F16) addAll(listOf("-ctkd", kvType.flag, "-ctvd", kvType.flag))
+            }
+        }
         server.start(ctx, listOf(
             NativeBinaries.server(ctx).path,
             "-m", model.file.path,
@@ -395,7 +501,7 @@ class Cluster(private val ctx: Context) {
             "--rpc", plan.rpcList,
             "--tensor-split", plan.tensorSplit,
             "--alias", model.name.removeSuffix(".gguf"),
-        )) { line ->
+        ) + extra) { line ->
             // llama-server does NOT abort when an RPC endpoint is unreachable: it silently loads
             // everything onto the remaining devices. Treat that as a hard failure.
             if ("Failed to connect" in line) rpcError = line.substringAfter("E ").trim()
@@ -407,7 +513,12 @@ class Cluster(private val ctx: Context) {
             rpcError?.let { return fail(it) }
             if (!server.isAlive) return fail("llama-server exited — see log")
             if (health()) {
-                _serverState.value = ServerState.Ready(model.name, plan)
+                val note = recovering?.let { r ->
+                    "Recovered after: $r" + if (skipped.isNotEmpty()) " · running without " +
+                        peers.filter { it.rpcEndpoint in skipped }.joinToString { it.name } else ""
+                }
+                _serverState.value = ServerState.Ready(model.name, plan, note)
+                startWatchdog(model, plan)
                 return
             }
             delay(1000)
@@ -425,7 +536,76 @@ class Cluster(private val ctx: Context) {
         _serverState.value = ServerState.Off
     }
 
+    /** Benchmarks the running server and records the result with the configuration it ran on. */
+    fun runSpeedTest() = scope.launch {
+        val ready = _serverState.value as? ServerState.Ready ?: return@launch
+        speedTest.run(serverPort, apiKey) { pp, tg, pn, gn, acc, dr ->
+            SpeedTest.Result(
+                System.currentTimeMillis(), ready.model, ready.plan.shares.map { it.device.label.removeSuffix(" (this phone)") },
+                activeCtx, activeKv.flag, activeFlash.flag, activeDraft, pp, tg, pn, gn, acc, dr,
+            )
+        }
+    }
+
+    private var watchdog: kotlinx.coroutines.Job? = null
+    /** When auto-recovery restarted the server, to stop a crash loop. */
+    private val recoveries = java.util.concurrent.ConcurrentLinkedDeque<Long>()
+
+    /**
+     * While serving: a worker in the plan that goes offline or reports "Waiting" (its app restarted
+     * and dropped its part) for [RECOVER_AFTER_MS], or llama-server exiting on its own, triggers a
+     * reload with whatever phones are left. At most [MAX_RECOVERIES] per 10 minutes.
+     */
+    private fun startWatchdog(model: LocalModel, plan: Planner.Plan) {
+        watchdog?.cancel()
+        watchdog = scope.launch {
+            val badSince = HashMap<String, Long>()
+            while (true) {
+                delay(2000)
+                val st = _serverState.value
+                if (st !is ServerState.Ready || activePlan !== plan) return@launch
+                var reason: String? = null
+                if (!server.isAlive) reason = "llama-server stopped unexpectedly"
+                else {
+                    val now = System.currentTimeMillis()
+                    val peers = discovery.peers.value.values.associateBy { it.rpcEndpoint }
+                    for (s in plan.shares.filter { !it.device.isLocal }) {
+                        val p = peers[s.device.endpoint]
+                        val bad = when {
+                            p == null || !p.online -> "went offline"
+                            !p.isWorker -> "stopped being a worker"
+                            p.activityPhase == WorkerActivity.Phase.Waiting.name -> "restarted and lost its part"
+                            else -> null
+                        }
+                        if (bad == null) { badSince.remove(s.device.endpoint); continue }
+                        val since = badSince.getOrPut(s.device.endpoint) { now }
+                        if (now - since >= RECOVER_AFTER_MS) { reason = "${s.device.label} $bad"; break }
+                    }
+                }
+                if (reason == null) continue
+                if (!autoRecover) {
+                    if (!server.isAlive) fail("$reason — see log (auto-recover is off)")
+                    return@launch
+                }
+                val now = System.currentTimeMillis()
+                while (recoveries.peekFirst()?.let { now - it > 10 * 60_000 } == true) recoveries.pollFirst()
+                if (recoveries.size >= MAX_RECOVERIES) {
+                    fail("$reason. Gave up after $MAX_RECOVERIES automatic restarts in 10 minutes.")
+                    return@launch
+                }
+                recoveries.addLast(now)
+                server.append("[auto-recover: $reason]")
+                stopProcesses()
+                _serverState.value = ServerState.Loading("Recovering: $reason")
+                launchServer(model, reason)
+                return@launch
+            }
+        }
+    }
+
     private suspend fun stopProcesses() {
+        // The watchdog itself stops the server when it recovers or gives up: don't cancel it mid-stop.
+        watchdog?.takeIf { it !== kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job] }?.cancel()
         activePlan = null
         activeCtx = 0
         server.stop()
@@ -468,6 +648,12 @@ class Cluster(private val ctx: Context) {
         put("soc", DeviceInfo.soc())
         put("clients", _workerClients.value)
         put("limitMb", ownLimitMb)
+        DeviceInfo.health(ctx).let { h ->
+            put("batteryPct", h.batteryPct)
+            put("charging", h.charging)
+            h.tempC?.let { put("tempC", it) }
+            put("thermal", h.thermal)
+        }
         if (_role.value == Role.Worker) _workerActivity.value.let {
             put("activity", it.summary)
             put("activityPhase", it.phase.name)
@@ -484,6 +670,10 @@ class Cluster(private val ctx: Context) {
 
     companion object {
         const val LOCAL_RPC_PORT = 28053
+        private const val RECOVER_AFTER_MS = 15_000L
+        private const val MAX_RECOVERIES = 3
+        /** Drafted tokens per step: verifying 8 over RPC costs about as much as 1 (latency-bound). */
+        const val DRAFT_MAX = 8
         private const val COORDINATOR_SEEN_MS = 20_000L
         /** rpc-server debug lines that are parsed but not worth showing in the worker log. */
         private val RPC_CHATTER = listOf("[accept]", "[hello]", "[rpc_serve_client]", "recv returned", "[~impl]", "[set_tensor]",

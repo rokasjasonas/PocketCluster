@@ -58,12 +58,13 @@ fun ServerScreen(cluster: Cluster) {
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) { delay(3000); tick++ } }
     // While serving, show the plan the model was loaded with: live free RAM drops once it is loaded.
-    val livePlan = remember(model, peers, selected, ctxSize, tick) { cluster.currentPlan(model) }
+    var tuning by remember { mutableIntStateOf(0) }
+    val livePlan = remember(model, peers, selected, ctxSize, tick, tuning, local) { cluster.currentPlan(model) }
     val plan = (state as? Cluster.ServerState.Ready)?.plan ?: livePlan
     val idle = role == Cluster.Role.Idle
     val caps by cluster.caps.collectAsStateWithLifecycle()
     // Limits, ticks and context changed while the model is loaded: they need a restart.
-    val pending = remember(state, peers, selected, caps, ctxSize, tick) { cluster.pendingChanges() }
+    val pending = remember(state, peers, selected, caps, ctxSize, tick, tuning) { cluster.pendingChanges() }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -107,6 +108,14 @@ fun ServerScreen(cluster: Cluster) {
                         contentPadding = PaddingValues(horizontal = 10.dp)) { Text("${n / 1024}K") }
                 }
             }
+            model?.let { m -> cluster.layoutOf(m) }?.takeIf { it.maxContext in 1 until ctxSize }?.let {
+                Text("This model was trained for ${it.maxContext} tokens; more may degrade answers.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            }
+        }
+
+        Section("Memory & speed") {
+            ServerTuning(cluster, model, local, enabled = true) { tuning++ }
         }
 
         if (plan != null) Section(if (state is Cluster.ServerState.Ready) "Memory plan (as loaded)" else "Memory plan") {
@@ -127,6 +136,11 @@ fun ServerScreen(cluster: Cluster) {
                     Column(Modifier.weight(1f)) {
                         Text(s.device.label)
                         Muted("${s.device.endpoint} · lends ${mb(s.usableMb)}" + if (s.device.limited) " (RAM limit)" else "")
+                        ShareDetail(plan, s)
+                        peer?.health?.takeIf { peer.online && it.hot }?.let {
+                            Text("Hot: ${it.label} — it will slow the whole pool", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error)
+                        }
                         peer?.activity?.takeIf { peer.online }?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         }
@@ -136,6 +150,7 @@ fun ServerScreen(cluster: Cluster) {
                 LinearProgressIndicator(
                     progress = { (plan.loadMb(s).toFloat() / s.usableMb.coerceAtLeast(1)).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth(),
+                    color = if (s.overloaded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 )
             }
             val missing = selected.size - (plan.shares.size - 1)
@@ -143,10 +158,15 @@ fun ServerScreen(cluster: Cluster) {
                 Muted("$missing ticked phone(s) are offline or not running as workers and are left out.")
             }
             Text(
-                "Needs ≈ ${mb(plan.neededMb)} (model ${mb(plan.modelMb)} + context ${mb(plan.kvMb)}) · pool lends ${mb(plan.usableMb)}",
+                (if (plan.exact) "Needs ${mb(plan.neededMb)}" else "Needs ≈ ${mb(plan.neededMb)}") +
+                    " (model ${mb(plan.modelMb)} + context ${mb(plan.kvMb)}" +
+                    (if (plan.draftMb > 0) " + draft ${mb(plan.draftMb)}" else "") +
+                    (if (plan.exact) " + buffers" else "") + ") · pool lends ${mb(plan.usableMb)}",
                 color = if (plan.fits) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
             )
-            if (!plan.fits) Muted("Add workers on the Cluster tab, lower the context, or pick a smaller model.")
+            Muted(if (plan.exact) "Per-layer plan from the model file — the same split llama.cpp will use."
+                else "Estimated from the file size (the model's header could not be read).")
+            if (!plan.fits) Muted("Add workers on the Cluster tab, lower the context, quantize the KV cache, or pick a smaller model.")
         }
 
         Section("AI server") {
@@ -157,6 +177,7 @@ fun ServerScreen(cluster: Cluster) {
                 }
                 is Cluster.ServerState.Ready -> {
                     Text("Serving ${s.model}", color = MaterialTheme.colorScheme.primary)
+                    s.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
                     Muted("OpenAI-compatible endpoint, reachable by any device on the network:")
                     DeviceInfo.addresses().forEach { a ->
                         val url = "http://${a.ip}:${cluster.serverPort}/v1"
@@ -187,6 +208,8 @@ fun ServerScreen(cluster: Cluster) {
             LogView(cluster.server.log, "llama-server log")
             LogView(cluster.localRpc.log, "Local worker log")
         }
+
+        SpeedTestSection(cluster, ready = state is Cluster.ServerState.Ready)
     }
 }
 

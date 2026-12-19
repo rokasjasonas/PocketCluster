@@ -30,21 +30,48 @@ object Planner {
         val limited: Boolean get() = limitMb in 1 until autoUsableMb
     }
 
-    data class Share(val device: Device, val usableMb: Long, val fraction: Double)
+    /**
+     * [layers] = the repeating layers llama.cpp will put on this device (exact plans only);
+     * [loadMb] = what the device is expected to hold: weights, KV cache, compute buffers, and on
+     * the coordinator also the input embedding and the draft model (exact plans only).
+     */
+    data class Share(
+        val device: Device,
+        val usableMb: Long,
+        val fraction: Double,
+        val loadMb: Long = 0,
+        val layers: IntRange? = null,
+        val hasOutput: Boolean = false,
+        /** --tensor-split weight. */
+        val weight: Long = usableMb,
+    ) {
+        val overloaded get() = loadMb > usableMb
+    }
 
     data class Plan(
         val shares: List<Share>,
         val modelMb: Long,
         val kvMb: Long,
         val usableMb: Long,
+        /** True when built from the GGUF layout: per-device loads are computed, not guessed. */
+        val exact: Boolean = false,
+        val draftMb: Long = 0,
     ) {
-        val neededMb get() = modelMb + kvMb + OVERHEAD_MB
-        val fits get() = shares.isNotEmpty() && usableMb >= neededMb
+        val neededMb get() = if (exact) shares.sumOf { it.loadMb } else modelMb + kvMb + draftMb + OVERHEAD_MB
+        val fits get() = shares.isNotEmpty() && if (exact) shares.none { it.overloaded } else usableMb >= neededMb
         val rpcList get() = shares.joinToString(",") { it.device.endpoint }
         /** Integer weights; llama.cpp normalises them. */
-        val tensorSplit get() = shares.joinToString(",") { it.usableMb.coerceAtLeast(1).toString() }
-        fun loadMb(share: Share) = (neededMb * share.fraction).toLong()
+        val tensorSplit get() = shares.joinToString(",") { it.weight.coerceAtLeast(if (exact) 0 else 1).toString() }
+        fun loadMb(share: Share) = if (exact) share.loadMb else (neededMb * share.fraction).toLong()
+        val overloaded get() = shares.filter { it.overloaded }
     }
+
+    /** Memory settings that change the plan: context, KV cache type, and a draft model on the coordinator. */
+    data class Options(
+        val ctx: Int,
+        val kvType: KvType = KvType.F16,
+        val draft: ModelLayout? = null,
+    )
 
     /**
      * What a phone can lend without the system killing it. Android starts killing background
@@ -65,10 +92,112 @@ object Planner {
         val usable = devices.map { it to it.usableMb }.filter { it.second > 0 }
         val total = usable.sumOf { it.second }
         val shares = usable.map { (d, mb) -> Share(d, mb, if (total > 0) mb.toDouble() / total else 0.0) }
-        return Plan(shares, modelBytes / (1024 * 1024), kvMb(ctx), total)
+        return Plan(shares, modelBytes / MB, kvMb(ctx), total)
     }
+
+    /**
+     * Exact plan from the model's GGUF layout, mirroring how llama.cpp b13468 places tensors
+     * (src/llama-model.cpp, load_tensors) with `-ngl 999` and every device an RPC device:
+     * - split points are the cumulative, normalised --tensor-split weights;
+     * - repeating layer `il` goes to the first device whose split point is > il / (n_layer + 1);
+     * - the output layer is "layer n_layer", which lands on the last device;
+     * - the input embedding stays on the host CPU, i.e. in the coordinator's llama-server.
+     *
+     * Layers are handed out in order so that every device ends up about equally full relative to
+     * what it can lend; the weights are then chosen so llama.cpp reproduces exactly that
+     * assignment (each boundary sits half a layer away from the nearest layer's position, so float
+     * rounding can't move a layer).
+     */
+    fun plan(devices: List<Device>, layout: ModelLayout, opts: Options): Plan {
+        val usable = devices.filter { it.usableMb > 0 }
+        val n = layout.nLayers
+        val draftBytes = opts.draft?.let { d -> d.totalBytes + (0 until d.nLayers).sumOf { d.kvBytes(opts.ctx, it, opts.kvType) } } ?: 0L
+        val layerCost = LongArray(n) { layout.layerBytes[it] + layout.kvBytes(opts.ctx, it, opts.kvType) }
+        val kvTotal = (0 until n).sumOf { layout.kvBytes(opts.ctx, it, opts.kvType) }
+        fun basePlan(shares: List<Share>, total: Long) =
+            Plan(shares, layout.totalBytes / MB, kvTotal / MB, total, exact = true, draftMb = draftBytes / MB)
+        if (usable.isEmpty() || n == 0) return basePlan(emptyList(), 0)
+
+        // Fixed costs per device (bytes): compute buffers everywhere, input + draft + host buffers on
+        // the coordinator, the output layer on the last device.
+        fun fixed(d: Device, last: Boolean): Long {
+            var b = COMPUTE_MB * MB
+            if (d.isLocal) b += layout.inputBytes + draftBytes + HOST_COMPUTE_MB * MB
+            if (last) b += layout.outputBytes
+            return b
+        }
+
+        fun assign(devs: List<Device>, balanced: Boolean): IntArray {
+            val cap = devs.map { it.usableMb * MB }
+            val fixedB = devs.mapIndexed { i, d -> fixed(d, i == devs.size - 1) }
+            val total = layerCost.sum() + fixedB.sum()
+            val capSum = cap.sum().toDouble()
+            val counts = IntArray(devs.size)
+            var next = 0
+            for (i in devs.indices) {
+                if (i == devs.size - 1) { counts[i] = n - next; break }
+                val target = if (balanced) total * (cap[i] / capSum) else cap[i].toDouble()
+                var load = fixedB[i].toDouble()
+                while (next < n) {
+                    val after = load + layerCost[next]
+                    if (after > cap[i]) break
+                    // Take the layer when that lands closer to the target than stopping short.
+                    if (after > target && after - target > target - load) break
+                    load = after; counts[i]++; next++
+                }
+            }
+            return counts
+        }
+
+        fun build(devs: List<Device>, counts: IntArray): Plan {
+            // Boundaries in half-layer units: device j's last layer is a(j+1) - 1.
+            var start = 0
+            val shares = ArrayList<Share>()
+            var prevBoundary = 0L
+            devs.forEachIndexed { j, d ->
+                val end = start + counts[j]
+                val last = j == devs.size - 1
+                val boundary = if (last) 2L * (n + 1) else (2L * end - 1).coerceAtLeast(0)
+                val weight = boundary - prevBoundary
+                prevBoundary = boundary
+                val load = fixed(d, last) + (start until end).sumOf { layerCost[it] }
+                shares += Share(d, d.usableMb, 0.0, ceilMb(load), if (end > start) start until end else null, last, weight)
+                start = end
+            }
+            val total = shares.sumOf { it.usableMb }
+            val loadSum = shares.sumOf { it.loadMb }.toDouble()
+            return basePlan(shares.map { it.copy(fraction = if (loadSum > 0) it.loadMb / loadSum else 0.0) }, total)
+        }
+
+        // Devices that end up with no layers are dropped (the last one always keeps the output layer),
+        // then the split is redone without them.
+        var best: Plan? = null
+        for (balanced in listOf(true, false)) {
+            var devs = usable
+            while (true) {
+                val counts = assign(devs, balanced)
+                // The coordinator stays even without layers: it holds the input embedding anyway.
+                val idle = devs.indices.filter { counts[it] == 0 && it != devs.size - 1 && !devs[it].isLocal }
+                if (idle.isEmpty()) {
+                    val p = build(devs, counts)
+                    if (p.fits) return p
+                    if (best == null) best = p
+                    break
+                }
+                devs = devs.filterIndexed { i, _ -> i !in idle }
+            }
+        }
+        return best!!
+    }
+
+    private fun ceilMb(bytes: Long) = (bytes + MB - 1) / MB
 
     const val LOCAL_RESERVE_MB = 700L
     const val WORKER_RESERVE_MB = 300L
     const val OVERHEAD_MB = 300L
+    /** Per-device compute buffer (observed 23–60 MiB on Qwen3 0.6B…8B with flash attention). */
+    const val COMPUTE_MB = 96L
+    /** llama-server's own host-side buffers on the coordinator (logits, batch, CPU compute). */
+    const val HOST_COMPUTE_MB = 128L
+    private const val MB = 1024L * 1024
 }

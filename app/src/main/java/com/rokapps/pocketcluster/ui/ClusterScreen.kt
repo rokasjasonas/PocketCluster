@@ -66,9 +66,10 @@ fun ClusterScreen(cluster: Cluster) {
         else -> null
     }
     var mem by remember { mutableStateOf(DeviceInfo.memory(ctx)) }
+    var health by remember { mutableStateOf(DeviceInfo.health(ctx)) }
     var cacheBytes by remember { mutableLongStateOf(cluster.workerCacheBytes()) }
     LaunchedEffect(Unit) {
-        while (true) { mem = DeviceInfo.memory(ctx); cacheBytes = cluster.workerCacheBytes(); delay(3000) }
+        while (true) { mem = DeviceInfo.memory(ctx); health = DeviceInfo.health(ctx); cacheBytes = cluster.workerCacheBytes(); delay(3000) }
     }
 
     Column(
@@ -86,6 +87,7 @@ fun ClusterScreen(cluster: Cluster) {
                 enabled = role == Cluster.Role.Idle, modifier = Modifier.fillMaxWidth(),
             )
             Muted("${DeviceInfo.soc()} · ${DeviceInfo.abi()} · RAM ${mb(mem.availMb)} free of ${mb(mem.totalMb)}")
+            HealthLine(health, role != Cluster.Role.Idle)
             var limit by remember { mutableLongStateOf(cluster.ownLimitMb) }
             RamLimitSlider(
                 label = "Max RAM this phone lends",
@@ -161,6 +163,7 @@ fun ClusterScreen(cluster: Cluster) {
                         }
                         Muted("${p.host} · $state" + (p.soc?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""))
                         if (p.online && p.activity != null) Text(p.activity, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        if (p.online) p.health?.let { HealthLine(it, p.isWorker) }
                         val limits = listOfNotNull(
                             p.limitMb.takeIf { it > 0 }?.let { "owner limit ${mb(it)}" },
                             cap.takeIf { it > 0 }?.let { "your cap ${mb(it)}" },
@@ -225,4 +228,16 @@ private fun elapsed(ms: Long): String {
         s < 3600 -> "${s / 60} min"
         else -> "${s / 3600} h ${s % 3600 / 60} min"
     }
+}
+
+
+/** Battery, temperature and throttling; red with advice when the phone is hot. */
+@Composable
+fun HealthLine(h: DeviceInfo.Health, working: Boolean) {
+    if (h.label.isEmpty()) return
+    if (h.hot) Text(
+        "${h.label} — hot phones cut their CPU clocks" + if (working) " and slow the whole pool. Take the case off, keep it out of the sun or lower its share." else ".",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+    )
+    else Muted(h.label + if (working && !h.charging && h.batteryPct in 0..30) " — plug it in" else "")
 }

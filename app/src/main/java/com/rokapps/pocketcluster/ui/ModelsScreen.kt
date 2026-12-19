@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rokapps.pocketcluster.core.Cluster
 import com.rokapps.pocketcluster.core.HuggingFace
 import com.rokapps.pocketcluster.core.Models
+import com.rokapps.pocketcluster.core.Recommend
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -101,6 +102,7 @@ fun ModelsScreen(cluster: Cluster) {
             Muted("Paused or failed downloads resume where they stopped when started again.")
         }
 
+        Recommendations(cluster)
         HuggingFaceBrowser(cluster)
 
         Section("Quick picks") {
@@ -132,6 +134,76 @@ fun ModelsScreen(cluster: Cluster) {
             }
         }
         Muted("Stored in ${models.dir.path}", Modifier.padding(top = 4.dp))
+    }
+}
+
+/**
+ * The best models for the pool as it is right now: popular GGUF repos (plus a MoE search), filtered
+ * by what fits, MoE first, each with the largest sensible quant that fits.
+ */
+@Composable
+private fun Recommendations(cluster: Cluster) {
+    val scope = rememberCoroutineScope()
+    val local by cluster.models.local.collectAsStateWithLifecycle()
+    val transfers by cluster.models.transfers.collectAsStateWithLifecycle()
+    var picks by remember { mutableStateOf<List<Recommend.Pick>?>(null) }
+    val best = remember { mutableStateMapOf<String, HuggingFace.Variant?>() }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var roomMb by remember { mutableStateOf(0L) }
+
+    fun refresh() {
+        loading = true; error = null; best.clear()
+        scope.launch {
+            val plan = cluster.planFor(0)
+            roomMb = (plan.usableMb - plan.neededMb).coerceAtLeast(0)
+            val room = roomMb * 1024 * 1024
+            runCatching {
+                val popular = HuggingFace.search("GGUF", limit = 100)
+                val moe = runCatching { HuggingFace.search("A3B GGUF", limit = 40) }.getOrDefault(emptyList())
+                Recommend.repos((popular + moe).distinctBy { it.id }, room)
+            }.onSuccess { list ->
+                picks = list
+                list.forEach { p ->
+                    launch {
+                        best[p.repo.id] = runCatching { Recommend.bestVariant(HuggingFace.variants(p.repo.id), room, p.repo.params) }.getOrNull()
+                    }
+                }
+            }.onFailure { error = it.message }
+            loading = false
+        }
+    }
+    LaunchedEffect(Unit) { if (picks == null) refresh() }
+
+    Section("Recommended for your pool") {
+        Muted("Best fits for this phone + ticked workers (≈ ${mb(roomMb)} free for weights at the current context). MoE models first: they generate about as fast as their active size.")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = ::refresh, enabled = !loading) { Text(if (loading) "Checking…" else "Refresh") }
+            if (loading) CircularProgressIndicator(Modifier.padding(4.dp))
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        val list = picks
+        if (list != null && list.isEmpty() && !loading) Muted("Nothing popular fits yet. Add workers on the Cluster tab or lower the context.")
+        list?.forEach { p ->
+            HorizontalDivider(color = Color(0x22FFFFFF))
+            val v = best[p.repo.id]
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(p.repo.id)
+                    Text(
+                        "${HuggingFace.formatParams(p.repo.params)} params" + (if (p.repo.isMoe) " · MoE" else "") +
+                            (v?.let { " · ${it.quant ?: it.name} · ${bytes(it.sizeBytes)}" } ?: if (p.repo.id in best) " · no file fits" else " · ≈ ${bytes(p.estBytes)}"),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                when {
+                    v == null -> {}
+                    local.any { it.name == v.name && it.complete } -> Muted("✓ on phone")
+                    v.name in transfers && transfers[v.name]?.error == null -> Muted("downloading…")
+                    else -> OutlinedButton(onClick = { cluster.downloadModel(v.urls, v.sizeBytes) }) { Text("Get") }
+                }
+            }
+        }
     }
 }
 
