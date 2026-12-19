@@ -19,7 +19,12 @@ class AgentTools(
     private val shellEnv: Map<String, String> = emptyMap(),
     private val web: Web? = null,
     private val phone: PhoneControl? = null,
+    /** When set, file tools and the shell run inside Termux (in [termuxDir]) instead of [root]. */
+    termux: TermuxTools.Exec? = null,
+    termuxDir: String = "",
 ) {
+    private val tx = termux?.let { TermuxTools(it, termuxDir) }
+    val inTermux get() = tx != null
 
     data class Spec(val name: String, val description: String, val params: JSONObject, val mutates: Boolean)
 
@@ -37,7 +42,11 @@ class AgentTools(
         Spec("search", "Search file contents with a regular expression. Returns path:line: text matches.",
             schema("pattern" to str("Regular expression"), "path" to str("Directory or file to search, default '.'"),
                 required = listOf("pattern")), false),
-        Spec("run_shell", "Run a shell command (Android toybox /system/bin/sh) in the workspace root. Returns exit code and combined output. Run scripts as `sh script.sh` (./script.sh is blocked on Android). No root, bash, python or package managers.",
+        if (termux != null) Spec("run_shell", "Run a bash command in Termux, in the project folder. Returns exit code and combined output. " +
+            "Termux is a normal Linux userland: bash, coreutils, git, python, and whatever `pkg install` added (openjdk-17, gradle…). No root.",
+            schema("command" to str("The command line"), "timeout_seconds" to int("Default 120, max 3600 (Gradle builds take minutes)"),
+                required = listOf("command")), true)
+        else Spec("run_shell", "Run a shell command (Android toybox /system/bin/sh) in the workspace root. Returns exit code and combined output. Run scripts as `sh script.sh` (./script.sh is blocked on Android). No root, bash, python or package managers.",
             schema("command" to str("The command line"), "timeout_seconds" to int("Default 60, max 600"),
                 required = listOf("command")), true),
     ) + (if (web == null) emptyList() else listOf(
@@ -62,6 +71,7 @@ class AgentTools(
     /** Runs a tool. Never throws for tool-level failures: errors are returned as text for the model. */
     suspend fun run(name: String, args: JSONObject): String = withContext(Dispatchers.IO) {
         try {
+            tx?.run(name, args)?.let { return@withContext it }
             when (name) {
                 "web_search" -> web?.search(args.getString("query")) ?: "error: web access is off"
                 "web_fetch" -> web?.fetch(args.getString("url"), args.optInt("max_chars", MAX_RESULT)) ?: "error: web access is off"

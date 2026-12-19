@@ -65,6 +65,7 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
     var input by rememberSaveable { mutableStateOf("") }
     var settings by rememberSaveable { mutableStateOf(false) }
     var showThinking by rememberSaveable { mutableStateOf(false) }
+    var files by rememberSaveable { mutableStateOf(false) }
     var auto by remember { mutableStateOf(agent.autoApprove) }
     var project by remember { mutableStateOf(agent.project) }
     var endpoint by remember { mutableStateOf(agent.endpoint) }
@@ -86,6 +87,7 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                 } else "remote: $endpoint") + " · ${agent.project}/",
                 Modifier.weight(1f),
             )
+            TextButton(onClick = { files = !files }) { Text(if (files) "Chat" else "Files") }
             TextButton(onClick = { showThinking = !showThinking }) { Text(if (showThinking) "Hide thinking" else "Thinking") }
             TextButton(onClick = copyDiagnostics, enabled = events.isNotEmpty()) { Text("Copy") }
             TextButton(onClick = { agent.reset() }, enabled = !running && events.isNotEmpty()) { Text("Clear") }
@@ -108,7 +110,8 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                 if (others.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     others.forEach { p -> OutlinedButton(onClick = { project = p; agent.project = p }, enabled = !running) { Text(p) } }
                 }
-                Muted("Files live in ${agent.workspace.path} (app-private storage: scripts run with `sh file.sh`).")
+                Muted(if (agent.useTermux) "Files live in Termux at ~/projects/${agent.project}." else "Files live in ${agent.workspace.path} (app-private storage: scripts run with `sh file.sh`).")
+                TermuxSetup(agent)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Auto-approve writes and shell")
@@ -162,8 +165,9 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                         "set 16384 on the Server tab and restart the server.",
                     color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall,
                 )
-                Muted("Tools: list/read/write/edit files, search, run shell commands (toybox sh, no root). " +
-                    "Building APKs needs a JDK + Android SDK on the phone (e.g. Termux); not wired up yet.")
+                FallbackSetup(agent)
+                Muted("Tools: list/read/write/edit files, search, run shell commands — Android's toybox sh, or Termux " +
+                    "(bash + pkg: git, python, openjdk-17, gradle) for building APKs. No root.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { agent.reset() }, enabled = !running) { Text("New session") }
                     OutlinedButton(onClick = copyDiagnostics) { Text("Copy diagnostics") }
@@ -171,7 +175,8 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                 Muted("Copy diagnostics puts the transcript, tool output, settings and the server log tail on the clipboard (API keys left out).")
             }
         }
-        LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (files) FilesPanel(agent, running, Modifier.weight(1f))
+        else LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (events.isEmpty()) item {
                 Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Agent", style = MaterialTheme.typography.titleMedium)
