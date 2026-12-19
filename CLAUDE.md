@@ -11,7 +11,12 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
   before `preBuild`; re-runs only when the tag or script changes. Source + build trees live in
   `~/.cache/pocketcluster/` (shared by all worktrees, ~3 min per ABI cold).
 - `core/Cluster.kt` — roles (Idle / Worker / Coordinator), process orchestration, peer selection.
-- `core/Planner.kt` — memory plan + `--tensor-split` (pure, unit-tested in `PlannerTest`).
+- `core/Planner.kt` — memory plan + `--tensor-split` (pure, unit-tested in `PlannerTest` /
+  `ExactPlannerTest`). `core/Gguf.kt` reads GGUF headers (metadata + tensor sizes from offsets) into
+  `ModelLayout` (per-layer bytes, output/input, KV elements per layer).
+- `core/Recommend.kt` — which Hub models to suggest for the pool (pure, `RecommendTest`).
+- `core/SpeedTest.kt` — fixed-prompt `/completion` benchmark + history.
+- `core/TestControl.kt` — adb-only remote control used by `scripts/e2e.sh` (guarded by DUMP).
 - `core/Discovery.kt` — NSD (`_pocketcluster._tcp.`) + manual peers; polls each peer's status.
 - `core/StatusServer.kt` — worker's `GET /status` JSON (live free RAM) on port 28051.
 - `core/NativeProcess.kt` — runs the executables, PID file to kill strays after a crash.
@@ -24,7 +29,10 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
 - `core/Markdown.kt` — tiny pure Markdown parser (`MarkdownTest`); `ui/MarkdownText.kt` renders it.
 - `core/ChatSession.kt` — Chat tab state, app-scoped so leaving the tab keeps the conversation
   and a streaming reply.
-- `core/agent/` — the Agent tab: `Agent` (loop, approvals, settings), `AgentClient` (streaming
+- `core/agent/` — `AgentSession` (per-project transcript + history JSON in `filesDir/agent-sessions`),
+  `ProjectStore` (Files panel: local or Termux; zip export via FileProvider), `TermuxRunner` /
+  `TermuxTools` (RUN_COMMAND transport / file tools over it, `TermuxToolsTest` runs them on host bash).
+  The Agent tab: `Agent` (loop, approvals, settings), `AgentClient` (streaming
   OpenAI tool calls, stitched by `index`), `AgentTools` (workspace-confined file tools + shell;
   `AgentToolsTest`), `Web` (SearXNG / Brave / DuckDuckGo-lite + page-to-text; `WebTest`),
   `ApprovalNotifier` (Allow/Deny notification actions).
@@ -67,6 +75,39 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
   rest by name. `LocalModel` groups parts; incomplete sets are flagged.
 - Ports are deliberately below 32768 (status 28051, worker RPC 28052, local RPC 28053, API 8080):
   a real Pixel 4 had 50012–50059 (incl. llama.cpp's default 50052) already bound.
+
+## Exact plan, KV, draft, recovery (don't break these)
+- `Planner.plan(devices, layout, opts)` mirrors b13468 `load_tensors`: cumulative normalised split
+  points, layer `il` → first device with split > il/(n_layer+1), output = "layer n_layer" on the
+  last device, input embedding on the host CPU (coordinator's llama-server). Tied output (no
+  `output.weight`) duplicates token_embd onto the output device. Weights are chosen in half-layer
+  units (boundary 2·a−1, last = 2·(n+1)) so float rounding can't move a layer; `ExactPlannerTest`
+  replays llama.cpp's float math over many shapes. Devices with no layers are dropped (not the coordinator).
+- Measured on the emulator worker (Qwen3-0.6B, 7 layers + output, q8_0 KV, 4K): planned 425 MB,
+  rpc-server allocated 374 (weights 269 + KV ~62 + compute ~43). `COMPUTE_MB` 96 is deliberately high.
+- llama-server b13468 logs per-device buffer sizes only at debug level; check plans against the
+  worker's parsed `[alloc_buffer]` totals instead (TestControl `state` → `workerAllocatedMb`).
+- KV: `-ctk/-ctv`; quantized V needs flash attention, so `effectiveFlashAttn` forces `-fa on`.
+- Draft: `-md <file> -devd none --spec-type draft-simple` (+ `-ctkd/-ctvd`): `-devd none` keeps the
+  draft on the coordinator CPU (over RPC every drafted token would be a round trip). Without
+  `--spec-type`, a plain GGUF draft gets no type. Measured: an IQ1_S 0.6B draft for the Q8 0.6B
+  accepted 28/271 and cut generation 9 → 1 tok/s, hence: no 1–2-bit drafts, draft ≤ ¼ of the model.
+- Auto-recover watchdog (Cluster.startWatchdog): plan worker offline / not a worker / phase Waiting
+  for 15 s, or llama-server dead → stop, `launchServer(model, reason)` which skips unreachable
+  workers instead of failing. `stopProcesses` must not cancel the watchdog's own coroutine.
+
+## Termux (don't break these)
+- RUN_COMMAND results come back through a mutable PendingIntent to the *manifest* receiver
+  `TermuxRunner$TermuxResultReceiver`. Android delivers broadcasts to an app one at a time: while a
+  receiver holds one open (`goAsync`), Termux's reply waits behind it — TestControl's `termux-exec`
+  therefore fires and is polled with `termux-last`.
+- When Termux refuses a command (allow-external-apps unset) it posts its own notification and never
+  replies; `TermuxRunner.probe()` (12 s, cached 5 min) turns that into a quick error.
+- Termux on the emulator: GitHub `termux-app_v0.118.3+github-debug_x86_64.apk`; `pm grant
+  com.rokapps.pocketcluster com.termux.permission.RUN_COMMAND`; type the allow-external-apps line
+  with `adb shell input text` (spaces as `%s`).
+- `TermuxTools.rel` maps `~/projects/<p>/x`, `~/projects/x`, `$HOME/…`, `/<p>/x` to the project
+  (0.6B echoes the prompt's `~/projects/<p>`); anything else absolute is refused.
 
 ## Agent / phone control (don't break these)
 - llama-server b13468 has jinja on by default, so OpenAI `tools` work with Qwen3 templates. Verified
@@ -122,13 +163,22 @@ Testing phone control on the emulator: enable the service with
 endpoint (`http://<pixel-wifi-ip>:8080` + its API key). Network search can be tested on the
 emulator against a fake `/status` server on the host at 10.0.2.2:28051.
 
+## E2E
+`scripts/e2e.sh --coordinator <serial> --model <gguf> [--apk <apk>] [--keep-emulator]` — refuses
+the serials in `E2E_REFUSE` (default the S22 at 192.168.0.155, which is in use for other testing).
+Commands: `adb shell am broadcast -a com.rokapps.pocketcluster.TEST -n com.rokapps.pocketcluster/.core.TestControl --es cmd state`
+(see TestControl for the list). If the script's own emulator launch fails, boot it by hand first.
+
 ## Building (Linux)
 ```sh
 export JAVA_HOME=~/.gradle/jdks/eclipse_adoptium-17-amd64-linux.2   # system java is a JRE (no javac)
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 `local.properties` (gitignored) must contain `sdk.dir=/home/rokas/Android/Sdk`; copy it into a
-fresh worktree. Versions come from git tags (`vX.Y.Z`; `-dev` suffix off-tag): tag before a
+fresh worktree. Signing: `pocketcluster.keystore` in `~/.gradle/gradle.properties` points at
+`~/.config/pocketcluster/signing.keystore` (copy of the debug key that signed v0.1–v0.8, SHA-256
+cf09bed3…); without it the machine's own debug key is used and updates won't install over old builds.
+Versions come from git tags (`vX.Y.Z`; `-dev` suffix off-tag): tag before a
 release build. Release artifact: debug-signed APK `PocketCluster-<tag>-debug.apk` (arm64-v8a +
 x86_64; x86_64 exists for emulator testing).
 

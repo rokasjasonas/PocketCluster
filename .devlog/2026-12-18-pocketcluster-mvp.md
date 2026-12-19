@@ -491,3 +491,74 @@ Pixel 4 (127.0.0.1)" (via the tunnel, so localhost).
 ### Media
 - `assets/v0.8-worker-status-card.png`
 - `assets/v0.8-server-limits-changed-banner.png`
+
+## 2026-12-19 — v0.9.0: "implement everything except security"
+
+### Exact memory plan from the GGUF header
+The old planner guessed: file size + 0.1 MB per context token + 300 MB, split proportionally to free
+RAM. Now `Gguf.kt` reads the header (metadata + tensor infos; sizes from the gaps between data
+offsets, so no ggml type-size table and new quant types just work), and `Planner` mirrors
+llama.cpp b13468 `load_tensors` (src/llama-model.cpp ~L1938):
+```cpp
+splits[i] = cumsum(tensor_split)[i] / sum;          // normalised split points
+layer_gpu = upper_bound(splits, float(il - i_gpu_start) / act_gpu_layers);   // act = n_layer + 1
+dev_output = get_layer_buft_list(n_layer);          // output = "layer n_layer" → last device
+dev_input  = cpu;                                   // token_embd stays on the host
+```
+Decision: hand out layers in order so every phone ends up equally full relative to what it lends,
+then pick `--tensor-split` weights that make llama.cpp reproduce that assignment. Boundaries sit
+half a layer away from any layer position (weights `2a−1`, last `2(n+1)`), so float rounding can't
+move a layer. `ExactPlannerTest` replays the float math for 7 layer counts × 3 device mixes.
+Gotcha: Qwen3 ties the output to `token_embd` — llama.cpp duplicates it onto the output device, so
+the "model" is 761 MB of weights for a 610 MB file. The UI now says "weights".
+
+Checked against reality on the emulator worker (7 layers + output, q8_0 KV, 4K ctx): planned 425 MB,
+rpc-server allocated 374 MB (weights 269, KV ~62, compute ~43). Weights and KV are exact; the 96 MB
+compute allowance is the conservative part. Tip: b13468's llama-server only logs buffer sizes at
+debug level; the worker's own `[alloc_buffer]` lines are the better source.
+
+### Draft models: plumbing works, this pairing doesn't pay
+`-md <draft> -devd none --spec-type draft-simple`. Without `--spec-type` a plain GGUF draft gets no
+speculative type (b13468 infers one only for MTP/DFlash GGUFs). Measured with Qwen3-0.6B Q8 + an IQ1_S
+0.6B draft: `draft_n 271, draft_n_accepted 28`, generation 9.0 → 1.0 tok/s. Decision: never offer
+1–2-bit drafts, require the draft ≤ ¼ of the model, and tell users to check "accepted" in the speed
+test. The case it is meant for (30B-A3B + 0.6B Q8) is untested — no big model on this rig.
+
+### Termux RUN_COMMAND: three traps
+1. Termux refusing a command (no `allow-external-apps=true`) only posts *its own* notification
+   ("Termux Plugin Execution Command Error") — the caller's PendingIntent is never answered. Fix: a
+   12-second probe before real commands, so a 30-minute Gradle build fails in 12 s with a clear message.
+2. A dynamically registered result receiver never saw the reply; a mutable PendingIntent to an
+   explicit, manifest-declared receiver is what Termux documents and what I switched to.
+3. The real culprit of (2) was my test harness: a `goAsync()` broadcast receiver (TestControl) waiting
+   for Termux's reply. Android delivers broadcasts to one app one at a time, so the reply sat in the
+   queue until my receiver gave up — it arrived exactly 30.003 s after sending, i.e. the moment my
+   wait ended. Fire-and-poll fixed the harness.
+Small-model gotcha: the prompt says "~/projects/termuxdemo"; Qwen3-0.6B wrote `~/projects/greet.sh`
+and the confinement refused it. `TermuxTools.rel` now maps those forms to the project.
+Verified on the emulator with Termux v0.118.3 (GitHub build): exit codes/stdout/stderr come back
+(`hi from x86_64 bash 5.2.37`, exit 3); the agent wrote and ran `greet.sh` via Termux; the Files
+panel listed, opened and saved it through Termux.
+
+### Remote control for e2e without UI scraping
+`TestControl` is an exported receiver guarded by `android.permission.DUMP` — the adb shell holds it,
+no installed app can get it — so `scripts/e2e.sh` drives the app with
+`am broadcast … --es cmd state|worker-start|server-start|agent-send|…` and reads the JSON result.
+First run: 16/16 (exact plan Pixel 0–23 / emulator 24–27 + output, worker phases, 9.6 tok/s,
+speed test pp 69 / tg 8.2 tok/s, agent wrote hello.txt, auto-recover after a worker restart:
+"Recovered after: Google sdk_gphone64_x86_64 restarted and lost its part").
+Error + fix: the script's `nohup emulator … &` died silently without a tty; `setsid … </dev/null` + a log.
+
+### Other bits
+- Fixed signing key: the debug key that signed v0.1–v0.8 copied to `~/.config/pocketcluster/`,
+  referenced by a Gradle property — never committed. Same SHA-256 (cf09bed3…), so updates still install.
+- Watchdog bug caught before running: the watchdog calling `fail()` → `stopProcesses()` →
+  `watchdog.cancel()` would cancel itself mid-stop. It now skips cancelling the current job.
+- Recommendations first showed a Whisper speech model and "no file fits" rows; now non-chat
+  architectures/names are filtered and rows without a fitting file are hidden.
+
+### Media
+- `assets/v0.9-server-tuning-exact-plan.png` — KV / flash / draft / auto-recover + per-layer plan
+- `assets/v0.9-recommended-for-pool.png`
+- `assets/v0.9-agent-termux-run.png`, `assets/v0.9-files-panel-termux.png`
+- `assets/v0.9-termux-allow-external-apps.png`

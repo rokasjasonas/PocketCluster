@@ -159,7 +159,8 @@ fun ServerScreen(cluster: Cluster) {
             }
             Text(
                 (if (plan.exact) "Needs ${mb(plan.neededMb)}" else "Needs ≈ ${mb(plan.neededMb)}") +
-                    " (model ${mb(plan.modelMb)} + context ${mb(plan.kvMb)}" +
+                    // Exact plans count a tied output layer's copy of the embedding too, so "weights", not the file size.
+                    " (${if (plan.exact) "weights" else "model"} ${mb(plan.modelMb)} + context ${mb(plan.kvMb)}" +
                     (if (plan.draftMb > 0) " + draft ${mb(plan.draftMb)}" else "") +
                     (if (plan.exact) " + buffers" else "") + ") · pool lends ${mb(plan.usableMb)}",
                 color = if (plan.fits) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,

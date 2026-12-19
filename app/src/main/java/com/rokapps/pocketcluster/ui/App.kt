@@ -121,8 +121,9 @@ fun Section(title: String, modifier: Modifier = Modifier, content: @Composable C
 }
 
 @Composable
-fun Muted(text: String, modifier: Modifier = Modifier) =
-    Text(text, modifier = modifier, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA3C7))
+fun Muted(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) =
+    Text(text, modifier = modifier, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA3C7),
+        maxLines = maxLines, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
 
 /** Collapsible tail of a process log. */
 @Composable

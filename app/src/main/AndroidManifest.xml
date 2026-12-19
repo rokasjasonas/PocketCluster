@@ -64,6 +64,20 @@
         <receiver
             android:name=".core.agent.ApprovalReceiver"
             android:exported="false" />
+        <!-- Termux RUN_COMMAND results (PendingIntent from TermuxRunner). -->
+        <receiver
+            android:name=".core.agent.TermuxRunner$TermuxResultReceiver"
+            android:exported="false" />
+        <!-- scripts/e2e.sh drives the app through this. DUMP is held only by the adb shell and the
+             system, so no installed app can send it commands. -->
+        <receiver
+            android:name=".core.TestControl"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.rokapps.pocketcluster.TEST" />
+            </intent-filter>
+        </receiver>
         <!-- Sharing an agent project as a zip. -->
         <provider
             android:name="androidx.core.content.FileProvider"

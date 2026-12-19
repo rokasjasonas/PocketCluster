@@ -79,14 +79,14 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Muted(
-                (if (local) when (val s = server) {
-                    is Cluster.ServerState.Ready -> s.model
-                    else -> "AI server not running"
-                } else "remote: $endpoint") + " · ${agent.project}/",
-                Modifier.weight(1f),
-            )
+        Muted(
+            (if (local) when (val s = server) {
+                is Cluster.ServerState.Ready -> s.model
+                else -> "AI server not running"
+            } else "remote: $endpoint") + " · ${agent.project}/" + if (agent.useTermux) " (Termux)" else "",
+            maxLines = 1,
+        )
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { files = !files }) { Text(if (files) "Chat" else "Files") }
             TextButton(onClick = { showThinking = !showThinking }) { Text(if (showThinking) "Hide thinking" else "Thinking") }
             TextButton(onClick = copyDiagnostics, enabled = events.isNotEmpty()) { Text("Copy") }

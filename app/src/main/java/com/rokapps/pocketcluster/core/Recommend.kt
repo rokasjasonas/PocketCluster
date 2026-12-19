@@ -17,11 +17,19 @@ object Recommend {
 
     data class Pick(val repo: HuggingFace.Repo, val estBytes: Long, val bits: Double)
 
+    /** Architectures llama-server can load but that are not chat models (speech, embeddings, vision encoders…). */
+    private val NOT_CHAT_ARCH = setOf("whisper", "clip", "bert", "nomic-bert", "nomic-bert-moe", "jina-bert-v2", "t5", "t5encoder",
+        "wavtokenizer-dec", "outetts", "neo-bert", "modern-bert", "eurobert")
+    private val NOT_CHAT_NAME = Regex("""(?i)whisper|embed|rerank|[-_]tts|ocr|clip|vision-encoder|mmproj|bge-|e5-""")
+
+    fun isChatModel(r: HuggingFace.Repo) =
+        r.architecture?.lowercase() !in NOT_CHAT_ARCH && !NOT_CHAT_NAME.containsMatchIn(r.id)
+
     /** Repos whose model fits in [roomBytes] at a sensible quant, best first, one per base model. */
     fun repos(candidates: List<HuggingFace.Repo>, roomBytes: Long, max: Int = 6): List<Pick> {
         val seen = HashSet<String>()
         return candidates
-            .filter { it.params > 0 && !it.gated }
+            .filter { it.params > 0 && !it.gated && isChatModel(it) }
             .mapNotNull { r ->
                 // Prefer Q4_K_M; drop to the model's minimum when Q4 does not fit.
                 listOf(HuggingFace.Q4_K_M_BITS, minBits(r.params)).distinct()

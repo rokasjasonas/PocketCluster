@@ -56,7 +56,8 @@ fun ServerTuning(cluster: Cluster, model: LocalModel?, local: List<LocalModel>, 
     if (kv != KvType.F16) Muted("On: a quantized KV cache needs flash attention.")
 
     Text("Draft model (speculative decoding)", style = MaterialTheme.typography.titleSmall)
-    val candidates = local.filter { it != model && (model == null || it.sizeBytes < model.sizeBytes) }
+    // 1–2-bit drafts guess so badly that drafting only costs time (measured: 28 of 271 accepted, 9 → 1 tok/s).
+    val candidates = local.filter { it != model && lowBitWarning(it.name) == null && (model == null || it.sizeBytes * 4 <= model.sizeBytes) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(selected = draft == null, enabled = enabled, onClick = { draft = null; cluster.draftModel = null; onChange() }, label = { Text("Off") })
         candidates.forEach { m ->
@@ -70,8 +71,8 @@ fun ServerTuning(cluster: Cluster, model: LocalModel?, local: List<LocalModel>, 
     when {
         draft != null && chosen == null -> Muted("$draft is no longer on this phone: no draft will be used.")
         problem != null -> Text("Not used: $problem", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        chosen != null -> Muted("Runs on this phone's CPU and guesses ${Cluster.DRAFT_MAX} tokens ahead; the pool checks them in one pass. Pays off when the network, not the CPU, is the bottleneck — compare with Speed test.")
-        else -> Muted("A small model of the same family (e.g. Qwen3 0.6B for a Qwen3 30B) can speed up generation.")
+        chosen != null -> Muted("Runs on this phone's CPU and guesses a few tokens ahead; the pool checks them in one pass. Only pays off when the main model is much bigger and the draft guesses well — check \"accepted\" in Speed test and turn it off if generation got slower.")
+        else -> Muted(if (candidates.isEmpty()) "Needs a Q4+ model of the same family at most ¼ the size (e.g. Qwen3 0.6B Q8 for a Qwen3 30B)." else "A small model of the same family (e.g. Qwen3 0.6B for a Qwen3 30B) can speed up generation.")
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {

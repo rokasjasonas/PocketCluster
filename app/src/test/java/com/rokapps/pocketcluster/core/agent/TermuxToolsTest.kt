@@ -33,8 +33,17 @@ class TermuxToolsTest {
 
     @Test fun `paths cannot leave the project`() {
         assertEquals("a/b", tools.rel("./a/x/../b"))
-        assertEquals(".", tools.rel("/"))
+        assertTrue(runCatching { tools.rel("/") }.isFailure)
         assertTrue(runCatching { tools.rel("../etc/passwd") }.isFailure)
+        assertTrue(runCatching { tools.rel("/etc/passwd") }.isFailure)
         assertTrue(runCatching { tools.rel("~/x") }.isFailure)
+        // Forms small models produce from the prompt's "~/projects/demo": all mean the project.
+        val home = File(home, "projects/demo").path.substringBeforeLast("/projects/")
+        assertEquals("greet.sh", tools.rel("~/projects/demo/greet.sh"))
+        assertEquals("greet.sh", tools.rel("~/projects/greet.sh"))
+        assertEquals("src/a.kt", tools.rel("\$HOME/projects/demo/src/a.kt"))
+        assertEquals("greet.sh", tools.rel("/demo/greet.sh"))
+        assertEquals(".", tools.rel("~/projects/demo"))
+        assertEquals("x", tools.rel("$home/projects/demo/x"))
     }
 }

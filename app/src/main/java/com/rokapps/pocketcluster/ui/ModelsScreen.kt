@@ -160,8 +160,11 @@ private fun Recommendations(cluster: Cluster) {
             val room = roomMb * 1024 * 1024
             runCatching {
                 val popular = HuggingFace.search("GGUF", limit = 100)
-                val moe = runCatching { HuggingFace.search("A3B GGUF", limit = 40) }.getOrDefault(emptyList())
-                Recommend.repos((popular + moe).distinctBy { it.id }, room)
+                // The overall top 100 misses small and MoE models a phone pool can actually run.
+                val more = listOf("A3B GGUF", "Qwen3 GGUF", "Instruct GGUF").flatMap { q ->
+                    runCatching { HuggingFace.search(q, limit = 50) }.getOrDefault(emptyList())
+                }
+                Recommend.repos((popular + more).distinctBy { it.id }, room, max = 16)
             }.onSuccess { list ->
                 picks = list
                 list.forEach { p ->
@@ -184,7 +187,11 @@ private fun Recommendations(cluster: Cluster) {
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val list = picks
         if (list != null && list.isEmpty() && !loading) Muted("Nothing popular fits yet. Add workers on the Cluster tab or lower the context.")
-        list?.forEach { p ->
+        // Once a repo's files are known, drop those where no file actually fits.
+        val shown = list?.filter { p -> p.repo.id !in best || best[p.repo.id] != null }?.take(6)
+        if (list != null && list.isNotEmpty() && shown?.isEmpty() == true && !loading)
+            Muted("No file of the popular models fits right now. Add workers on the Cluster tab or lower the context.")
+        shown?.forEach { p ->
             HorizontalDivider(color = Color(0x22FFFFFF))
             val v = best[p.repo.id]
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
@@ -192,7 +199,7 @@ private fun Recommendations(cluster: Cluster) {
                     Text(p.repo.id)
                     Text(
                         "${HuggingFace.formatParams(p.repo.params)} params" + (if (p.repo.isMoe) " · MoE" else "") +
-                            (v?.let { " · ${it.quant ?: it.name} · ${bytes(it.sizeBytes)}" } ?: if (p.repo.id in best) " · no file fits" else " · ≈ ${bytes(p.estBytes)}"),
+                            (v?.let { " · ${it.quant ?: it.name} · ${bytes(it.sizeBytes)}" } ?: " · ≈ ${bytes(p.estBytes)}"),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
                     )
                 }

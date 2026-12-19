@@ -31,6 +31,14 @@ class RecommendTest {
         assertTrue(Recommend.repos(listOf(repo("a/Small-4B", 4_000_000_000)), 1 * gb).isEmpty())
     }
 
+    @Test fun `speech and embedding models are not suggested`() {
+        val repos = listOf(repo("handy-computer/whisper-large-v3-gguf", 1_500_000_000, "whisper"),
+            repo("nomic-ai/nomic-embed-text-v1.5-GGUF", 137_000_000, "nomic-bert"),
+            repo("x/Some-Embedding-0.6B-GGUF", 600_000_000, "qwen3"),
+            repo("unsloth/Qwen3-0.6B-GGUF", 600_000_000))
+        assertEquals(listOf("unsloth/Qwen3-0.6B-GGUF"), Recommend.repos(repos, 2 * gb).map { it.repo.id })
+    }
+
     @Test fun `base names match across uploaders`() {
         assertEquals(Recommend.baseName("unsloth/Qwen3-30B-A3B-GGUF"), Recommend.baseName("bartowski/Qwen_Qwen3-30B-A3B-GGUF"))
         assertEquals(Recommend.baseName("Qwen/Qwen3-8B-GGUF"), Recommend.baseName("unsloth/Qwen3-8B-GGUF"))

@@ -18,8 +18,20 @@ class TermuxTools(private val exec: Exec, val projectDir: String) {
 
     /** A path inside the project, relative to it; refuses anything that leaves it. */
     fun rel(path: String): String {
-        var p = path.trim().removePrefix(projectDir).trimStart('/')
-        if (p.startsWith("~/")) error("path '$path' is outside the project")
+        val name = projectDir.substringAfterLast('/')
+        val projects = projectDir.substringBeforeLast('/')                 // …/home/projects
+        val home = projects.substringBeforeLast('/')                       // …/home
+        var p = path.trim().replace(Regex("^(~|\\\$HOME|\\\$\\{HOME\\})(?=/|\$)"), home)
+        // Small models echo the prompt's "~/projects/<project>" or drop the project name: both mean the project.
+        p = when {
+            p == projectDir || p.startsWith("$projectDir/") -> p.removePrefix(projectDir)
+            p == projects || p.startsWith("$projects/") -> p.removePrefix(projects).trimStart('/').let { r ->
+                if (r == name || r.startsWith("$name/")) r.removePrefix(name) else r
+            }
+            p.startsWith("/$name/") || p == "/$name" -> p.removePrefix("/$name")
+            p.startsWith("/") || p.startsWith("~") -> error("path '$path' is outside the project")
+            else -> p
+        }.trimStart('/')
         val parts = ArrayList<String>()
         for (seg in p.split('/')) when (seg) {
             "", "." -> {}

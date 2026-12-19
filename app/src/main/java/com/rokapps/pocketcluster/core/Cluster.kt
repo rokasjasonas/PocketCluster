@@ -345,7 +345,7 @@ class Cluster(private val ctx: Context) {
         val b = layoutOf(draft) ?: return "can't read the draft's GGUF header"
         if (a.vocabSize > 0 && b.vocabSize > 0 && a.vocabSize != b.vocabSize)
             return "different vocabulary (${b.vocabSize} vs ${a.vocabSize} tokens): pick a smaller model of the same family"
-        if (b.totalBytes >= a.totalBytes) return "the draft must be smaller than the model"
+        if (b.totalBytes * 4 > a.totalBytes) return "the draft should be at most a quarter of the model's size, or checking its guesses costs more than it saves"
         return null
     }
 
@@ -484,8 +484,7 @@ class Cluster(private val ctx: Context) {
             if (draft != null) {
                 // The draft runs on this phone's CPU inside llama-server: over RPC every drafted token
                 // would cost a network round trip, which is exactly what drafting is meant to save.
-                addAll(listOf("-md", draft.file.path, "-devd", "none", "--spec-type", "draft-simple",
-                    "--spec-draft-n-max", DRAFT_MAX.toString()))
+                addAll(listOf("-md", draft.file.path, "-devd", "none", "--spec-type", "draft-simple"))
                 if (kvType != KvType.F16) addAll(listOf("-ctkd", kvType.flag, "-ctvd", kvType.flag))
             }
         }
@@ -672,8 +671,7 @@ class Cluster(private val ctx: Context) {
         const val LOCAL_RPC_PORT = 28053
         private const val RECOVER_AFTER_MS = 15_000L
         private const val MAX_RECOVERIES = 3
-        /** Drafted tokens per step: verifying 8 over RPC costs about as much as 1 (latency-bound). */
-        const val DRAFT_MAX = 8
+
         private const val COORDINATOR_SEEN_MS = 20_000L
         /** rpc-server debug lines that are parsed but not worth showing in the worker log. */
         private val RPC_CHATTER = listOf("[accept]", "[hello]", "[rpc_serve_client]", "recv returned", "[~impl]", "[set_tensor]",
