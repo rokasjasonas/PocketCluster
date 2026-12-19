@@ -24,6 +24,8 @@ project folder with tools: list/read/write/edit files, search, run shell command
 no root), web search/fetch, and, if you turn it on, **phone control**: reading the screen,
 tapping, typing, scrolling and opening apps through an accessibility service. Writes, shell
 commands and phone actions ask first (in the app and as a notification) unless auto-approve is on.
+A status line shows what the model is doing (reading the prompt, thinking with a live preview,
+writing, preparing or running a tool) with token counts and elapsed time; **Clear** starts over.
 The header shows how much of the model's context window the session uses; old tool output is
 trimmed automatically near the limit. Thinking is off by default (Setup → "Let the model think").
 It can use this phone's server or any OpenAI-compatible endpoint (another PocketCluster phone,

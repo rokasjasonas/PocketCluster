@@ -72,7 +72,12 @@ fun ServerScreen(cluster: Cluster) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected = m == model, onClick = null, enabled = idle)
-                    Text(m.name, Modifier.weight(1f).padding(start = 8.dp))
+                    Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                        Text(m.name)
+                        lowBitWarning(m.name)?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                        }
+                    }
                     Muted(bytes(m.sizeBytes))
                 }
             }
@@ -170,3 +175,13 @@ private fun copy(ctx: Context, text: String) {
     Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
 }
 
+
+/**
+ * 1–2-bit quants of small models produce gibberish (seen: Qwen3-0.6B UD-IQ1_S answering a task
+ * with "(4, power and is Presentation- 4,4"12…"). Big MoE models survive them better.
+ */
+fun lowBitWarning(fileName: String): String? {
+    val q = Regex("""(?i)(?:^|[-_.])(UD-)?(IQ1_[A-Z]+|IQ2_[A-Z]+|Q2_K(?:_[A-Z]+)?)(?:[-_.]|$)""").find(fileName)?.groupValues?.get(2)
+        ?: return null
+    return "${q.uppercase()}: very low-bit — small models produce gibberish at this size"
+}

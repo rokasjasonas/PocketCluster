@@ -6,6 +6,11 @@ import android.provider.Settings
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.foundation.background
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.produceState
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +61,7 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
     val approval by agent.approval.collectAsStateWithLifecycle()
     val server by cluster.serverState.collectAsStateWithLifecycle()
     val context by agent.context.collectAsStateWithLifecycle()
+    val status by agent.status.collectAsStateWithLifecycle()
     var input by rememberSaveable { mutableStateOf("") }
     var settings by rememberSaveable { mutableStateOf(false) }
     var showThinking by rememberSaveable { mutableStateOf(false) }
@@ -79,6 +85,7 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                 Modifier.weight(1f),
             )
             TextButton(onClick = { showThinking = !showThinking }) { Text(if (showThinking) "Hide thinking" else "Thinking") }
+            TextButton(onClick = { agent.reset() }, enabled = !running && events.isNotEmpty()) { Text("Clear") }
             TextButton(onClick = { settings = !settings }) { Text(if (settings) "Done" else "Setup") }
         }
         if (context.used > 0 || context.limit != null) {
@@ -167,6 +174,7 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
             }
             items(events, key = { it.id }) { e -> EventRow(e, showThinking) }
         }
+        status?.let { AgentStatusLine(it) }
         approval?.let { a ->
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 6.dp)
@@ -206,7 +214,19 @@ private fun EventRow(e: Agent.Event, showThinking: Boolean) {
         is Agent.Event.Assistant -> Column {
             if (e.thinking.isNotEmpty()) {
                 if (showThinking) Text(e.thinking.trim(), fontStyle = FontStyle.Italic, color = Color(0xFF8A93B8), style = MaterialTheme.typography.bodySmall)
-                else if (e.text.isEmpty()) Muted("thinking… (${e.thinking.length} chars)")
+                else if (e.text.isEmpty() && !e.done) {
+                    // Live tail of the thinking, so a long think visibly moves.
+                    Column(
+                        Modifier.fillMaxWidth().background(Color(0xFF151933), RoundedCornerShape(10.dp)).padding(10.dp),
+                    ) {
+                        Muted("Thinking · ${e.thinking.length} chars")
+                        Text(
+                            e.thinking.trim().takeLast(260).substringAfter(' ').let { "…$it" },
+                            fontStyle = FontStyle.Italic, color = Color(0xFF8A93B8),
+                            style = MaterialTheme.typography.bodySmall, maxLines = 4,
+                        )
+                    }
+                } else Muted("Thought for ${e.thinking.length} chars · tap Thinking to read")
             }
             if (e.text.isNotBlank()) MarkdownText(e.text.trim())
             else if (e.thinking.isEmpty()) Muted("…")
@@ -294,6 +314,34 @@ private fun PhoneControlSetup(agent: Agent) {
         if (agent.autoApprove) Text(
             "⚠ Auto-approve is on: the agent can tap and type anywhere without asking. Consider turning it off while phone control is on.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+/** Spinner + what the model is doing right now, with elapsed time. */
+@Composable
+private fun AgentStatusLine(s: Agent.Activity) {
+    val now by produceState(System.currentTimeMillis(), s.startedAt) {
+        while (true) { value = System.currentTimeMillis(); delay(1000) }
+    }
+    val secs = ((now - s.startedAt) / 1000).coerceAtLeast(0)
+    fun k(n: Int) = Agent.tokens(n)
+    val text = when (s.phase) {
+        Agent.Phase.Connecting -> "Sending to the model"
+        Agent.Phase.Prompt -> "Reading the prompt · ${k(s.promptDone)} / ${k(s.promptTotal)} tokens"
+        Agent.Phase.Thinking -> "Thinking · ${k(s.tokens)} tokens"
+        Agent.Phase.Writing -> "Writing · ${k(s.tokens)} tokens"
+        Agent.Phase.Generating -> "Generating · ${k(s.tokens)} tokens (shown when complete)"
+        Agent.Phase.ToolCall -> "Preparing ${s.tool.ifEmpty { "a tool call" }} · ${s.toolChars} chars · ${k(s.tokens)} tokens"
+        Agent.Phase.RunningTool -> "Running ${s.tool}"
+    } + " · ${secs}s"
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+            Text(text, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+        if (s.phase == Agent.Phase.Prompt && s.promptTotal > 0) LinearProgressIndicator(
+            progress = { s.promptDone.toFloat() / s.promptTotal }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         )
     }
 }

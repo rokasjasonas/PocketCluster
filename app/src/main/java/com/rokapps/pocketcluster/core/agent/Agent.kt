@@ -26,7 +26,7 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
     sealed interface Event {
         val id: Int
         data class User(override val id: Int, val text: String) : Event
-        data class Assistant(override val id: Int, val text: String, val thinking: String = "", val meta: String = "") : Event
+        data class Assistant(override val id: Int, val text: String, val thinking: String = "", val meta: String = "", val done: Boolean = false) : Event
         data class Tool(
             override val id: Int, val name: String, val args: String,
             val status: Status = Status.Running, val result: String = "",
@@ -51,6 +51,18 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
     data class ContextUse(val used: Int = 0, val limit: Int? = null) {
         val fraction: Float get() = if (limit == null || limit <= 0) 0f else (used.toFloat() / limit).coerceIn(0f, 1f)
     }
+
+    enum class Phase { Connecting, Prompt, Thinking, Writing, Generating, ToolCall, RunningTool }
+
+    /** What the agent is doing right now, for the live status line; null when idle or waiting for approval. */
+    data class Activity(
+        val phase: Phase, val startedAt: Long = System.currentTimeMillis(),
+        val promptDone: Int = 0, val promptTotal: Int = 0, val tokens: Int = 0,
+        val tool: String = "", val toolChars: Int = 0,
+    )
+
+    private val _status = MutableStateFlow<Activity?>(null)
+    val status: StateFlow<Activity?> = _status.asStateFlow()
 
     private val _context = MutableStateFlow(ContextUse())
     val context: StateFlow<ContextUse> = _context.asStateFlow()
@@ -125,10 +137,16 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
             try {
                 loop()
             } catch (e: CancellationException) {
+                // Drop the empty reply bubble and close out tool cards left mid-flight.
+                _events.update { l ->
+                    l.filterNot { it is Event.Assistant && it.text.isBlank() && it.thinking.isBlank() }
+                        .map { if (it is Event.Tool && it.status != Status.Done) it.copy(status = Status.Denied) else it }
+                }
                 add(Event.Info(id(), "Stopped."))
             } catch (e: Exception) {
                 add(Event.Info(id(), "Error: ${e.message}", error = true))
             } finally {
+                _status.value = null
                 _approval.value?.answer?.complete(false)
                 _approval.value = null
                 _running.value = false
@@ -161,8 +179,9 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
             check(cluster.serverState.value is Cluster.ServerState.Ready) { "Start the AI server on the Server tab, or set a remote endpoint." }
             Triple("http://127.0.0.1:${cluster.serverPort}", cluster.apiKey, "")
         } else Triple(endpoint, endpointKey, endpointModel)
-        val client = AgentClient(url, key, model, thinking)
-        val limit = client.contextSize() ?: if (usesLocalServer) cluster.contextSize else null
+        val props = AgentClient(url, key, model).contextSize() // non-null ⇒ llama-server
+        val client = AgentClient(url, key, model, thinking, llamaServer = usesLocalServer || props != null)
+        val limit = props ?: if (usesLocalServer) cluster.contextSize else null
         _context.update { it.copy(limit = limit) }
         var nudges = 0
         var toolCallsThisTask = 0
@@ -173,10 +192,27 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
             if (limit != null && _context.value.used > limit * COMPACT_AT) compact()
             val msgId = id()
             add(Event.Assistant(msgId, ""))
+            _status.value = Activity(Phase.Connecting)
+            var deltas = 0
             val turn = try {
-                client.complete(history, tools.openAiTools()) { thinking, delta ->
+                client.complete(history, tools.openAiTools(), onDelta = { thinking, delta ->
+                    deltas++
+                    _status.update { s -> s?.copy(phase = if (thinking) Phase.Thinking else Phase.Writing, tokens = maxOf(s.tokens, deltas)) }
                     edit(msgId) { e -> (e as Event.Assistant).let { if (thinking) it.copy(thinking = it.thinking + delta) else it.copy(text = it.text + delta) } }
-                }
+                }, onProgress = { p ->
+                    _status.update { s ->
+                        s ?: return@update s
+                        when (p) {
+                            is Progress.Prompt -> if (s.phase == Phase.Connecting || s.phase == Phase.Prompt)
+                                s.copy(phase = Phase.Prompt, promptDone = p.done, promptTotal = p.total) else s
+                            is Progress.ToolCallStreaming -> s.copy(phase = Phase.ToolCall, tool = p.name, toolChars = p.argChars)
+                            is Progress.Decoded -> s.copy(
+                                tokens = maxOf(s.tokens, p.tokens),
+                                phase = if (p.tokens > 0 && (s.phase == Phase.Connecting || s.phase == Phase.Prompt)) Phase.Generating else s.phase,
+                            )
+                        }
+                    }
+                })
             } catch (e: ContextFullException) {
                 remove(msgId)
                 _context.update { it.copy(used = e.promptTokens, limit = e.contextSize.takeIf { n -> n > 0 } ?: it.limit) }
@@ -185,12 +221,13 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
                     "${e.contextSize}. Tap New session, or raise the context size on the Server tab (16K+ for agent work).", error = true))
                 return
             }
+            _status.value = null
             if (turn.contextUsed > 0) _context.update { it.copy(used = turn.contextUsed) }
             val meta = buildString {
                 if (turn.tokensPerSecond > 0) append("%.1f tok/s".format(turn.tokensPerSecond))
                 if (turn.contextUsed > 0) append(" · context ${tokens(turn.contextUsed)}" + (limit?.let { " / ${tokens(it)}" } ?: ""))
             }
-            edit(msgId) { (it as Event.Assistant).copy(text = turn.content, meta = meta) }
+            edit(msgId) { (it as Event.Assistant).copy(text = turn.content, meta = meta, done = true) }
             if (turn.content.isBlank() && turn.reasoning.isBlank()) remove(msgId) // tool-only turn: the tool cards say it all
 
             val msg = JSONObject().put("role", "assistant").put("content", turn.content)
@@ -200,7 +237,7 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
             }))
             history.put(msg)
             if (turn.finishReason == "length") {
-                add(Event.Info(id(), "The reply was cut off: the context window is full" +
+                add(Event.Info(id(), "The reply was cut off: the context window is full or it hit the ${AgentClient.MAX_TOKENS}-token limit per reply" +
                     (limit?.let { " (${tokens(_context.value.used)} of ${tokens(it)} tokens)" } ?: "") +
                     ". Long thinking uses it up fast — add /no_think, tap New session, or raise the context size on the Server tab.",
                     error = true))
@@ -284,7 +321,8 @@ class Agent(private val ctx: Context, private val cluster: Cluster) {
             }
             edit(evId) { (it as Event.Tool).copy(status = Status.Running) }
         }
-        val result = tools.run(call.name, args)
+        _status.value = Activity(Phase.RunningTool, tool = call.name)
+        val result = try { tools.run(call.name, args) } finally { _status.value = null }
         edit(evId) { (it as Event.Tool).copy(status = Status.Done, result = result) }
         return result
     }

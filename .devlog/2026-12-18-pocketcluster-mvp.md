@@ -329,3 +329,36 @@ mechanics are right; a 0.6B model can't do multi-step agent work. Needs ≥1.7B 
 
 ### Media
 - `assets/v0.5-agent-context-meter.png` — meter, failed-tool nudge, and the hallucinated summary.
+
+## 2026-12-19 — v0.6.0: thinking progress, Clear, and "switched model and it broke"
+
+### "Loaded a new model, it broke, couldn't send new messages"
+Reproduced: switched Q8_0 → UD-IQ1_S and sent "List the files in demo". The screen showed nothing for
+minutes while `/slots` said `n_decoded: 910… 1021`. Three things stacked:
+1. **The model**: 1-bit quant of a 0.6B model emits gibberish
+   (`(4, power and is Presentation- 4,4"12 4: target. 是1:4…`) until the context fills.
+2. **Nothing visible**: with `tools` in the request llama-server holds back streamed text that might
+   still become a tool call, so no deltas arrived.
+3. **Stop didn't stop**: cancelling the coroutine can't interrupt a blocking `readLine()`; with no
+   lines arriving `ensureActive()` was never reached, so the run stayed "running" and the input
+   stayed disabled — the "couldn't send new messages".
+
+### Fixes
+- Watchdog child coroutine `disconnect()`s on cancel → read throws → CancellationException. Verified:
+  Stop at "Writing · 218 tokens · 56s" → "Stopped." + Run enabled within 2 s, and `/slots`
+  `is_processing: false` (llama-server aborts when the client goes away).
+- Live status line: "Reading the prompt · x / 1.1K tokens", "Thinking · N tokens", "Writing · N tokens",
+  "Generating · N tokens (shown when complete)" from `/slots` polling, "Preparing write_file · N chars",
+  "Running run_shell", each with elapsed seconds.
+- Live thinking tail (last ~260 chars) in the reply bubble; collapses to "Thought for N chars" when done.
+- **Clear** button in the Agent header.
+- `max_tokens: 4096` per turn.
+- Server tab warns on IQ1_*/IQ2_*/Q2_K files.
+
+### Verified after the fixes (Pixel 4)
+Q8 → IQ1_S → Q8 model switches; after each, a new agent message works. Q8 with thinking:
+live tail → `list_dir demo` → "There are 3 files in the demo directory".
+
+### Media
+- `assets/v0.6-agent-thinking-progress.png`
+- `assets/v0.6-iq1s-gibberish-status-line.png`

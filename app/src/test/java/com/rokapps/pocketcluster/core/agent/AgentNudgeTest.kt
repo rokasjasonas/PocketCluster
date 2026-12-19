@@ -32,3 +32,12 @@ class AgentNudgeTest {
         assertTrue(Agent.tokens(4096) == "4.1K")
     }
 }
+
+class LowBitWarningTest {
+    @Test fun flagsOneAndTwoBitQuants() {
+        org.junit.Assert.assertNotNull(com.rokapps.pocketcluster.ui.lowBitWarning("Qwen3-0.6B-UD-IQ1_S.gguf"))
+        org.junit.Assert.assertNotNull(com.rokapps.pocketcluster.ui.lowBitWarning("model-Q2_K.gguf"))
+        org.junit.Assert.assertNull(com.rokapps.pocketcluster.ui.lowBitWarning("Qwen3-0.6B-Q8_0.gguf"))
+        org.junit.Assert.assertNull(com.rokapps.pocketcluster.ui.lowBitWarning("Qwen3-30B-A3B-Q4_K_M-00001-of-00002.gguf"))
+    }
+}

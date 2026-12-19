@@ -63,6 +63,15 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
   (`default_generation_settings.n_ctx`). Over-long requests fail with HTTP 400
   `exceed_context_size_error` (`n_prompt_tokens`, `n_ctx`) → `ContextFullException` → `Agent.compact()`
   blanks old tool results / write bodies and retries; past 75% it compacts proactively.
+- Live status: `return_progress: true` gives `prompt_progress {total, cache, processed}` chunks;
+  `/slots` `next_token[0].n_decoded` (polled 1 Hz) counts tokens even while llama-server holds back
+  text it may still parse as a tool call — without it the screen sat silent for minutes.
+  llama-server extras (`return_progress`, `chat_template_kwargs`) are only sent when `/props`
+  answers (or it is the local server).
+- Stop must `disconnect()` the HttpURLConnection (watchdog child coroutine): coroutine cancellation
+  alone can't interrupt a blocked `readLine()`, so Stop did nothing and the UI stayed locked.
+  llama-server then frees the slot (`is_processing: false`) because its client went away.
+- `max_tokens` 4096 per agent turn: a broken model (IQ1_S 0.6B) rambles until the window is full.
 - Thinking is off by default for the agent (`chat_template_kwargs.enable_thinking=false`): Qwen3-0.6B
   thought ~2K tokens per step (minutes at 6 tok/s) and still ended the task with one line.
 - Nudges (max 2 per task): plan-only first reply (no tool used yet), a failed last tool (`exit N`,
