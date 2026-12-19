@@ -43,6 +43,7 @@ class AgentClient(
     private val thinking: Boolean = true,
     /** Server is llama-server: send its extra fields and poll /slots for progress. */
     private val llamaServer: Boolean = false,
+    private val toolCallTag: Boolean = false,
 ) {
     private val root = baseUrl.trimEnd('/').removeSuffix("/v1")
 
@@ -50,8 +51,18 @@ class AgentClient(
         messages: JSONArray, tools: JSONArray,
         onDelta: (thinking: Boolean, text: String) -> Unit,
         onProgress: (Progress) -> Unit = {},
+        /**
+         * Make the model call a tool this turn. llama-server b13468 accepts tool_choice=required but
+         * does NOT enforce it for Qwen3 (verified: plain text came back), so with a `<tool_call>`
+         * template the assistant turn is pre-filled with that tag instead; the server parses the
+         * prefill + continuation as a normal tool call. Other servers get tool_choice=required.
+         */
+        forceTool: Boolean = false,
     ): Turn = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("stream", true).put("messages", messages).put("tools", tools)
+        val prefill = forceTool && llamaServer && toolCallTag && !thinking
+        val msgs = if (prefill) JSONArray(messages.toString()).put(JSONObject().put("role", "assistant").put("content", "<tool_call>\n")) else messages
+        val body = JSONObject().put("stream", true).put("messages", msgs).put("tools", tools)
+        if (forceTool && !prefill) body.put("tool_choice", "required")
             .put("stream_options", JSONObject().put("include_usage", true))
             // A broken or tiny model can ramble until the context is full; cap one turn.
             .put("max_tokens", MAX_TOKENS)
@@ -96,9 +107,16 @@ class AgentClient(
             var finish = ""
             var tps = 0.0
             var used = 0
+            var checkedAt = 0
             c.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
                     ensureActive()
+                    // A tiny model can loop on the same sentences until max_tokens (minutes on a
+                    // phone). Cut it off; closing the connection stops llama-server generating.
+                    if (content.length - checkedAt > 300) {
+                        checkedAt = content.length
+                        if (repeating(content)) { finish = FINISH_REPEATING; break }
+                    }
                     if (!line.startsWith("data:")) continue
                     val data = line.removePrefix("data:").trim()
                     if (data == "[DONE]") break
@@ -161,7 +179,10 @@ class AgentClient(
     }.getOrNull()
 
     /** llama-server's context window (`/props`), or null for servers that don't say. */
-    suspend fun contextSize(): Int? = withContext(Dispatchers.IO) {
+    /** llama-server's `GET /props`: context window and whether the chat template uses `<tool_call>` tags. */
+    data class Props(val contextSize: Int?, val toolCallTag: Boolean)
+
+    suspend fun props(): Props? = withContext(Dispatchers.IO) {
         runCatching {
             val c = (URL("$root/props").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4000; readTimeout = 4000
@@ -169,12 +190,24 @@ class AgentClient(
             }
             try {
                 val j = JSONObject(c.inputStream.bufferedReader().readText())
-                (j.optJSONObject("default_generation_settings")?.optInt("n_ctx") ?: 0).takeIf { it > 0 }
+                Props(
+                    (j.optJSONObject("default_generation_settings")?.optInt("n_ctx") ?: 0).takeIf { it > 0 },
+                    "<tool_call>" in j.optString("chat_template"),
+                )
             } finally { c.disconnect() }
         }.getOrNull()
     }
 
     companion object {
+        const val FINISH_REPEATING = "repeating"
+
+        /** True when some sentence of 25+ chars occurs 4+ times in the last 3000 chars. */
+        fun repeating(text: CharSequence): Boolean {
+            val tail = text.takeLast(3000).toString()
+            return tail.split(Regex("""(?<=[.!?\n])\s+""")).map { it.trim() }.filter { it.length >= 25 }
+                .groupingBy { it }.eachCount().values.any { it >= 4 }
+        }
+
         const val MAX_TOKENS = 4096
     }
 

@@ -170,9 +170,9 @@ fun ServerScreen(cluster: Cluster) {
     }
 }
 
-private fun copy(ctx: Context, text: String) {
+internal fun copy(ctx: Context, text: String, toast: String = "Copied") {
     ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("PocketCluster", text))
-    Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+    Toast.makeText(ctx, toast, Toast.LENGTH_SHORT).show()
 }
 
 

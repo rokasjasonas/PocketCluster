@@ -37,7 +37,7 @@ class AgentTools(
         Spec("search", "Search file contents with a regular expression. Returns path:line: text matches.",
             schema("pattern" to str("Regular expression"), "path" to str("Directory or file to search, default '.'"),
                 required = listOf("pattern")), false),
-        Spec("run_shell", "Run a shell command (Android toybox /system/bin/sh) in the workspace root. Returns exit code and combined output. No root, no package managers unless installed.",
+        Spec("run_shell", "Run a shell command (Android toybox /system/bin/sh) in the workspace root. Returns exit code and combined output. Run scripts as `sh script.sh` (./script.sh is blocked on Android). No root, bash, python or package managers.",
             schema("command" to str("The command line"), "timeout_seconds" to int("Default 60, max 600"),
                 required = listOf("command")), true),
     ) + (if (web == null) emptyList() else listOf(
@@ -86,7 +86,17 @@ class AgentTools(
     }
 
     fun resolve(path: String): File {
-        val p = path.trim().removePrefix(root.path).trimStart('/').ifEmpty { "." }
+        val parent = root.parentFile?.path
+        var p = path.trim().removePrefix(root.path)
+            // An absolute path elsewhere in the workspace folder (…/workspace/greet.sh): the model
+            // dropped the project name, it means the project.
+            .let { if (parent != null && it.startsWith("$parent/")) it.removePrefix("$parent/") else it }
+            .trimStart('/').ifEmpty { "." }
+        // Models told 'the project "scratch"' write /scratch/greet.sh, meaning the project root.
+        val project = root.name + "/"
+        if ((path.trim().startsWith("/$project") || p.startsWith(project)) && !File(root, root.name).isDirectory)
+            p = p.removePrefix(project).ifEmpty { "." }
+        else if (p == root.name && !File(root, root.name).exists()) p = "."
         val f = File(root, p).canonicalFile
         val r = root.canonicalFile
         require(f == r || f.path.startsWith(r.path + File.separator)) { "path '$path' is outside the workspace" }
@@ -149,7 +159,8 @@ class AgentTools(
     }
 
     private fun shell(command: String, timeoutSec: Int): String {
-        val pb = ProcessBuilder("/system/bin/sh", "-c", command).directory(root).redirectErrorStream(true)
+        val pb = ProcessBuilder("/system/bin/sh", "-c", projectPathsToRelative(command, root.name))
+            .directory(root).redirectErrorStream(true)
         pb.environment().putAll(shellEnv)
         val p = pb.start()
         p.outputStream.close()
@@ -164,11 +175,57 @@ class AgentTools(
         reader.join(2000)
         val text = synchronized(out) { out.toString() }
         val status = if (finished) "exit ${p.exitValue()}" else "killed after ${timeoutSec}s timeout"
-        return "$status\n" + truncate(text.ifEmpty { "(no output)" })
+        val hint = if (finished && p.exitValue() != 0) shellHint(command, text, root.name) else null
+        return "$status\n" + truncate(text.ifEmpty { "(no output)" }) + (hint?.let { "\nhint: $it" } ?: "")
     }
 
     companion object {
         const val MAX_RESULT = 8000
+
+        private val MISSING_TOOLS = listOf("bash", "python3", "python", "pip", "perl", "node", "npm", "java", "javac",
+            "gradle", "gcc", "cc", "clang", "make", "git", "curl", "wget", "apt", "apt-get", "pkg", "sudo", "su")
+        private val notFound = Regex("""(?:^|\n)(?:[^\n:]*: )?(?:line \d+: )?([\w.+-]+): (?:inaccessible or )?not found""")
+        private val scriptNotFound = Regex("""([\w./-]+)\[(\d+)]: ([^\s:]+): (?:inaccessible or )?not found""")
+        private val dotSlash = Regex("""(?:^|[\s;&|('"])(\.{1,2}/[^\s;&|)'"]+|/[^\s;&|)'"]*?\.(?:sh|py|bin))""")
+
+        /**
+         * `sh /scratch/greet.sh` → `sh ./greet.sh`: small models told 'the project "scratch"' treat it
+         * as a root folder. No such folder exists at / on Android, so the rewrite can't hit a real path.
+         */
+        fun projectPathsToRelative(command: String, project: String): String =
+            if (File("/$project").exists()) command
+            else command.replace(Regex("""(^|[\s'"=(:])/${Regex.escape(project)}(?=/|\s|$|['");:])""")) { it.groupValues[1] + "." }
+
+        /**
+         * One line explaining an Android-specific shell failure, or null. Small models retry the
+         * same thing forever on "Permission denied"; telling them why (and the fix) breaks the loop.
+         */
+        fun shellHint(command: String, output: String, project: String? = null): String? {
+            val script = dotSlash.find(command)?.groupValues?.get(1)
+            val missing = notFound.findAll(output).map { it.groupValues[1] }.firstOrNull { it in MISSING_TOOLS }
+            // mksh: "greet.sh[3]: Hello: inaccessible or not found" = a script line that isn't a command.
+            val scriptLine = scriptNotFound.find(output)?.destructured?.let { (f, l, w) -> Triple(f, l, w) }
+            return when {
+                script != null && ("Permission denied" in output || "inaccessible or not found" in output || "not executable" in output) ->
+                    "Android does not let apps execute files they wrote, even after chmod +x. Run it with `sh ${script.removePrefix("./")}` instead" +
+                        (if ("inaccessible or not found" in output) " (and check the file exists with ls)." else ".")
+                missing == "sudo" || missing == "su" -> "There is no root on this phone; do it without $missing."
+                scriptLine != null && missing == null -> scriptLine.let { (file, line, word) ->
+                    "Line $line of $file runs `$word` as a command, and there is no such command. " +
+                        "To print text write echo \"$word …\"; fix the file with edit_file or write_file."
+                }
+                missing != null -> "$missing is not installed on this phone. Only /system/bin/sh (mksh) and toybox commands " +
+                    "(ls cat grep sed awk find sort wc tar …) are available; write plain sh instead."
+                Regex("""(^|\s)/tmp\b""").containsMatchIn(command) && ("No such file" in output || "Read-only" in output || "Permission denied" in output) ->
+                    "There is no /tmp on Android; use \$TMPDIR."
+                "Read-only file system" in output || ("Permission denied" in output && Regex("""(^|\s)/(sdcard|system|data|storage)""").containsMatchIn(command)) ->
+                    "Only the project folder (and \$TMPDIR) are writable; use relative paths."
+                "chmod" in command && "Operation not permitted" in output -> "chmod is not needed: run scripts with `sh file.sh`."
+                project != null && "/$project/" in command && "No such file" in output ->
+                    "The shell already runs inside the project folder: use relative paths (greet.sh, not /$project/greet.sh)."
+                else -> null
+            }
+        }
         private val SKIP_DIRS = setOf(".git", "build", ".gradle", "node_modules")
 
         /** Keeps head and tail; the model mostly needs the start and the error at the end. */

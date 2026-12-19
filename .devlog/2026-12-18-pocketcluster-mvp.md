@@ -362,3 +362,84 @@ live tail → `list_dir demo` → "There are 3 files in the demo directory".
 ### Media
 - `assets/v0.6-agent-thinking-progress.png`
 - `assets/v0.6-iq1s-gibberish-status-line.png`
+
+## 2026-12-19 — v0.7.0: Copy diagnostics, Android instructions, workspace moved off /sdcard
+
+User report: "Agent fails with basic tasks… Main problem is android. Fix problem with file permissions."
+
+### Why file permissions failed
+The workspace was `getExternalFilesDir()/workspace` = `/sdcard/Android/data/<pkg>/files/…`, a **FUSE**
+mount: files show as `-rw-rw---- u0_a304 sdcard_rw`, and chmod, exec bits and symlinks do not exist there.
+Moved to `filesDir/workspace` (ext4/f2fs). Migration copies the old projects once
+(pref `workspaceMigrated`) and deletes the external copy.
+
+Gotcha: even on internal storage, an app targeting API 29+ **cannot exec files it wrote** (SELinux
+W^X for `untrusted_app`). `./greet.sh` fails with "Permission denied" whatever chmod says. The fix is
+`sh greet.sh`. Testing this with `adb shell run-as <pkg>` misleads you: run-as runs in a different
+SELinux domain, where `chmod +x x.sh && ./x.sh` *does* work.
+
+### What "fails with basic tasks" actually was (found via the new diagnostics)
+Task: "Create greet.sh that prints Hello from PocketCluster, make it executable and run it with ./greet.sh"
+(Qwen3-0.6B Q8_0, ctx 4096):
+1. v0.6.0: two plan-only replies, **zero tool calls**, then "The file greet.sh was created … successfully
+   executed". The nudge fired once, and the second fake claim slipped through.
+2. With the Android instructions: it now used tools and `sh`, but wrote `/scratch/greet.sh`, taking the
+   project name ("scratch") as a root folder. write_file put it in `scratch/scratch/`; `sh /scratch/greet.sh`
+   → exit 127. Then it looped ("…Lazarus! 💪. ✅. 🎉. 🧠.") until the 4096-token cap.
+
+### Fixes
+- **Copy diagnostics** (Agent header "Copy" + Setup button) puts a plain-text report on the clipboard:
+  app/device/Android/SoC, model + ctx, settings, workspace path, context use, the full transcript with
+  tool args and results, and the last 80 llama-server log lines. Every known key (server API key,
+  endpoint key, Brave key) is replaced with `[redacted]`. The first log line is the full command line
+  with `--api-key`.
+- **Agent instructions** (Setup): Android rules appended to the system prompt. They cover `sh script.sh`,
+  no chmod, the mksh/toybox command list, no bash/python/git/curl, `$TMPDIR` instead of /tmp,
+  write_file instead of heredocs, checking exit codes, and never claiming results it did not see.
+  Editable, with "Reset to default". The pref is stored only when it differs from the default, so
+  improved defaults reach everyone who never edited them.
+- **run_shell hints** (`AgentTools.shellHint`) on a non-zero exit cover: ./script with "Permission denied" or
+  "inaccessible or not found", missing bash/python/…, sudo/su, /tmp, read-only or outside paths, chmod
+  EPERM, and `/<project>/` absolute paths.
+- `/<project>/x` and `<project>/x` paths resolve to the project root (unless a sub-folder really has
+  that name). The prompt now states the absolute workspace path and says to use relative paths.
+- **Fake "done"** (the reply claims a result before any tool ran, `claimsDone`) is now a nudge reason.
+  Any nudge whose reply looks like work (plan, code block, tool names, a claimed result) gets a
+  **forced tool turn**.
+- **Gotcha: `tool_choice: "required"` is not enforced** by llama-server b13468 with the Qwen3
+  template. My first curl "verified" it, but `auto` returned a tool call for that prompt too. The
+  control test ("Say hello in one word" + `required`) returned plain text, and on the phone the forced
+  turn did as well. What does work is to **pre-fill the assistant turn with `<tool_call>\n`**. The
+  server parses prefill + continuation as a normal tool call, streamed as `tool_calls` deltas. Even
+  "Say hello in one word" then produced `write_file`. This is used only when `/props` `chat_template`
+  contains `<tool_call>` and thinking is off; other servers get `tool_choice: required`.
+- **Repetition cut-off**: while streaming, if any sentence of 25+ chars occurs 4+ times in the last
+  3000 chars, the client stops reading (llama-server stops generating) and the task ends with
+  "The model started repeating itself…". Only the first 400 chars stay in history.
+
+### Iterating on the Pixel with the diagnostics report (same task each time)
+| build | what happened |
+|---|---|
+| v0.6.0 | plan, nudge, "created and successfully executed": 0 tool calls |
+| + instructions | `write_file /scratch/greet.sh` (nested), `sh /scratch/greet.sh` exit 127, then the "Lazarus! 💪 ✅" loop to 4096 tokens |
+| + forced turn via `required` | plan, nudge, more text (not enforced), then the repetition cut-off fired correctly |
+| + prefill, abs path in prompt | `write_file /data/user/0/…/workspace/greet.sh` (the model copied the absolute path from the prompt, minus the project) |
+| + no abs path, workspace-relative mapping | `write_file greet.sh` → `sh greet.sh` → `greet.sh[3]: Hello: not found`: file content lacked `echo` |
+| + `/<project>/` → `./` rewrite in run_shell, forced turn after failures, "we can" = announce | `write_file greet.sh` → nudge (forced) → `sh greet.sh` → **exit 0, "Hello"** → truthful summary |
+
+Lesson: every absolute path you show a small model gets copied back, mangled. Give it relative ones
+only and map whatever comes back. The last failure is the 0.6B model itself (no `echo`), so
+`shellHint` now names the line: "Line 3 of greet.sh runs `Hello` as a command…".
+
+### Testing tip: reading the clipboard on a phone without root
+Android 13 has no `cmd clipboard`. Here is what worked: tap Copy, tap the input field,
+`adb shell input keyevent 279` (KEYCODE_PASTE), then Run and Stop at once. The pasted text becomes a user
+bubble, and the uiautomator dump holds the whole text. Watch out: a text containing `"` is dumped
+as a **single-quoted** attribute (`text='…'`), so a `text="…"` regex misses it.
+
+The model still shortened "Hello from PocketCluster" to "Hello"; that is the model's quality, and the loop was correct.
+Also verified: instructions edit → pref stored + "Customized"; Reset → pref removed, "Default".
+
+### Media
+- `assets/v0.7-agent-sh-greet-success.png`: the run that finally worked.
+- `assets/v0.7-agent-instructions-setup.png`: Setup → Agent instructions.

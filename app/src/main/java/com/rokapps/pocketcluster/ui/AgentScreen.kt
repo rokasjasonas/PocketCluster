@@ -71,6 +71,8 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
     val local = endpoint.isBlank()
     val ready = !local || server is Cluster.ServerState.Ready
     val list = rememberLazyListState()
+    val ctx = LocalContext.current
+    val copyDiagnostics = { copy(ctx, agent.diagnostics(), "Diagnostics copied: paste them into a message") }
     LaunchedEffect(events.size, (events.lastOrNull() as? Agent.Event.Assistant)?.let { it.text.length + it.thinking.length }) {
         if (events.isNotEmpty()) list.scrollToItem(events.lastIndex)
     }
@@ -85,6 +87,7 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                 Modifier.weight(1f),
             )
             TextButton(onClick = { showThinking = !showThinking }) { Text(if (showThinking) "Hide thinking" else "Thinking") }
+            TextButton(onClick = copyDiagnostics, enabled = events.isNotEmpty()) { Text("Copy") }
             TextButton(onClick = { agent.reset() }, enabled = !running && events.isNotEmpty()) { Text("Clear") }
             TextButton(onClick = { settings = !settings }) { Text(if (settings) "Done" else "Setup") }
         }
@@ -105,7 +108,7 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                 if (others.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     others.forEach { p -> OutlinedButton(onClick = { project = p; agent.project = p }, enabled = !running) { Text(p) } }
                 }
-                Muted("Files live in ${agent.workspace.path}")
+                Muted("Files live in ${agent.workspace.path} (app-private storage: scripts run with `sh file.sh`).")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Auto-approve writes and shell")
@@ -140,6 +143,7 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                         label = { Text("Brave Search API key (optional)") }, singleLine = true)
                 }
                 PhoneControlSetup(agent)
+                AgentInstructions(agent)
                 Text("Model endpoint", fontWeight = FontWeight.SemiBold)
                 Muted("Leave empty to use this phone's AI server. Or point at a bigger model elsewhere: another phone's PocketCluster server, LM Studio, OpenRouter…")
                 OutlinedTextField(
@@ -160,7 +164,11 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
                 )
                 Muted("Tools: list/read/write/edit files, search, run shell commands (toybox sh, no root). " +
                     "Building APKs needs a JDK + Android SDK on the phone (e.g. Termux); not wired up yet.")
-                OutlinedButton(onClick = { agent.reset() }, enabled = !running) { Text("New session") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { agent.reset() }, enabled = !running) { Text("New session") }
+                    OutlinedButton(onClick = copyDiagnostics) { Text("Copy diagnostics") }
+                }
+                Muted("Copy diagnostics puts the transcript, tool output, settings and the server log tail on the clipboard (API keys left out).")
             }
         }
         LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -199,6 +207,25 @@ fun AgentScreen(cluster: Cluster, agent: Agent) {
             if (running) OutlinedButton(onClick = { agent.stop() }) { Text("Stop") }
             else Button(onClick = { agent.send(input.trim()); input = "" }, enabled = ready && input.isNotBlank()) { Text("Run") }
         }
+    }
+}
+
+/** Setup → the Android rules appended to the system prompt, editable and resettable. */
+@Composable
+private fun AgentInstructions(agent: Agent) {
+    var text by remember { mutableStateOf(agent.instructions) }
+    var custom by remember { mutableStateOf(agent.instructionsCustomized) }
+    Text("Agent instructions", fontWeight = FontWeight.SemiBold)
+    Muted("Added to every task's system prompt. The defaults teach small models how Android differs from Linux " +
+        "(sh script.sh, no bash/python, no /tmp). Edit to add your own rules; changes apply on the next message.")
+    OutlinedTextField(
+        text, { text = it; agent.instructions = it; custom = agent.instructionsCustomized },
+        Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp),
+        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Muted(if (custom) "Customized" else "Default", Modifier.weight(1f))
+        TextButton(onClick = { agent.resetInstructions(); text = agent.instructions; custom = false }, enabled = custom) { Text("Reset to default") }
     }
 }
 

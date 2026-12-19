@@ -74,11 +74,26 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
 - `max_tokens` 4096 per agent turn: a broken model (IQ1_S 0.6B) rambles until the window is full.
 - Thinking is off by default for the agent (`chat_template_kwargs.enable_thinking=false`): Qwen3-0.6B
   thought ~2K tokens per step (minutes at 6 tok/s) and still ended the task with one line.
-- Nudges (max 2 per task): plan-only first reply (no tool used yet), a failed last tool (`exit N`,
-  `error: …`), or text that announces a step / hands it back to the user (`Agent.announcesAction`).
+- Nudges (max 3 per task): plan-only first reply (no tool used yet), a failed last tool (`exit N`,
+  `error: …`), text that announces a step / hands it back to the user (`Agent.announcesAction`), or
+  a claimed result before any tool ran (`Agent.claimsDone`); work-like replies get a forced tool turn.
   0.6B still hallucinates "I created the file" after a nudge — that is the model, not the loop.
 - Tool results are truncated head+tail to 8 KB; the system message is rebuilt on every send so
   toggling web/phone takes effect mid-session.
+- Workspace = `filesDir/workspace/<project>` (internal). It used to be on /sdcard/Android/data (FUSE:
+  no chmod, exec bits or symlinks); `Agent.migrateWorkspace` copies the old one once. Apps targeting
+  29+ still can't exec files they wrote (`./x.sh` → Permission denied), so the agent must use
+  `sh x.sh`. `adb shell run-as` is a different SELinux domain where `./x.sh` works: don't test exec there.
+- `Agent.DEFAULT_INSTRUCTIONS` (editable in Setup, stored only when changed) teach those Android
+  rules; `AgentTools.shellHint` appends a `hint:` line to failed run_shell results.
+- Forcing a tool call: llama-server b13468 accepts `tool_choice: "required"` but does NOT enforce it
+  for Qwen3 (plain text came back). With a `<tool_call>` chat template (from `/props`) the nudge turn
+  pre-fills the assistant message with `<tool_call>\n` instead; the server parses prefill + output as
+  a normal (streamed) tool call. Other servers get `tool_choice: required`.
+- `/<project>/x` paths map to the project root (0.6B wrote `/scratch/greet.sh`).
+- `AgentClient.repeating` cuts a reply whose sentences loop (4× in the last 3000 chars).
+- `Agent.diagnostics()` = the "Copy" report; it redacts every known key. The llama-server log's first
+  line is the command line with `--api-key`.
 - `PhoneControl` refuses an index-based tap/type if the foreground package changed since the last
   screen dump or the node no longer refreshes. Without that, a stale index tapped the old
   coordinates in whatever app was in front.

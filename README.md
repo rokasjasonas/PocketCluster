@@ -33,6 +33,13 @@ LM Studio, …). Use 8–16K context. Tiny models (0.6B) manage single explicit 
 8B+ or a 30B-A3B across the cluster. Building APKs needs a JDK + Android SDK on the phone
 (e.g. Termux); that is not wired up yet.
 
+Projects live in app-private storage (`files/workspace/<project>`). Android does not let apps run
+files they wrote, so scripts run as `sh script.sh`, not `./script.sh`. The default **Agent
+instructions** (Setup; editable, with Reset) teach the model this and the other Android quirks: no
+bash/python, `$TMPDIR` instead of /tmp. Failed commands come back with a one-line hint. If a run
+goes wrong, **Copy** in the Agent header puts a diagnostics report on the clipboard: versions,
+settings, the full transcript with tool output, and the server log tail, with API keys removed.
+
 Phone control on Android 13+: sideloaded apps must first get App info → ⋮ → *Allow restricted
 settings* before Settings › Accessibility lets you enable "PocketCluster agent". With a remote
 endpoint, what is on screen is sent to that server.
