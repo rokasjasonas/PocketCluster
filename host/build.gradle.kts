@@ -18,6 +18,7 @@ fun git(vararg args: String): String? {
 val latestTag = git("describe", "--tags", "--abbrev=0")?.removePrefix("v") ?: "0.0.0"
 val onTag = git("describe", "--tags", "--exact-match") != null
 val hostVersion = if (onTag) latestTag else "$latestTag-dev"
+version = hostVersion // names the distZip pocketcluster-host-<version>.zip
 
 // The planner and the GGUF reader are the app's own files, compiled here unchanged, so the host
 // plans exactly like a phone coordinator would (and their unit tests cover both).

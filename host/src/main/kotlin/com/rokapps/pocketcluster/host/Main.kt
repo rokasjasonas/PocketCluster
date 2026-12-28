@@ -20,6 +20,8 @@ Settings (~/.config/pocketcluster/host.properties, or --key value):
 """
 
 fun main(args: Array<String>) {
+    // The JVM picks ASCII under a POSIX locale (containers, systemd): "·", "—", "°" became "?".
+    System.setOut(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true, "UTF-8"))
     val cmd = args.firstOrNull() ?: run { print(USAGE); exitProcess(1) }
     val flags = parseFlags(args.drop(1))
     val cfg = runCatching { Config.load(flags) }.getOrElse { System.err.println(it.message); exitProcess(2) }

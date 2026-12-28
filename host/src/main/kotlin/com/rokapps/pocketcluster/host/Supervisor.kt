@@ -179,14 +179,15 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         pidFile.writeText(p.pid().toString())
         val rpcErr = java.util.concurrent.atomic.AtomicReference<String?>(null)
         Thread {
-            serverLog.bufferedWriter().use { w ->
+            // The stream closes under this thread when the server is stopped: that ends the copy, it isn't an error.
+            serverLog.bufferedWriter().use { w -> runCatching {
                 p.inputStream.bufferedReader().forEachLine { line ->
                     w.write(line); w.newLine(); w.flush()
                     // llama-server keeps going on fewer devices when an RPC endpoint is unreachable.
                     if ("Failed to connect" in line) rpcErr.set(line.trim())
                     if ("SPLIT_MODE_TENSOR" in line && ("not implemented" in line || "not supported" in line)) noTensor += model.name
                 }
-            }
+            } }
         }.apply { isDaemon = true; start() }
 
         val loadStart = System.currentTimeMillis()
