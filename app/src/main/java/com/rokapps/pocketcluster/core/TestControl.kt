@@ -86,6 +86,8 @@ class TestControl : BroadcastReceiver() {
                         .put("usableMb", sh.usableMb).put("layers", sh.layers?.let { "${it.first}-${it.last}" } ?: "")
                         .put("output", sh.hasOutput).put("weight", sh.weight)
                 })).put("tensorSplit", s.plan.tensorSplit).put("exact", s.plan.exact)
+                .put("directLocal", s.plan.directLocal).put("ngl", s.plan.gpuLayers)
+                .put("serverTensorSplit", s.plan.serverTensorSplit)
             is Cluster.ServerState.Loading -> put("server", "Loading").put("step", s.step)
             is Cluster.ServerState.Failed -> put("server", "Failed").put("reason", s.reason)
             Cluster.ServerState.Off -> put("server", "Off")

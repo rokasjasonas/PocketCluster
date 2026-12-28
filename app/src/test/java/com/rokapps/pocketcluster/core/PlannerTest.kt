@@ -103,6 +103,53 @@ class ExactPlannerTest {
         }
     }
 
+    /** llama.cpp b13468 with partial offload: layers below i_gpu_start stay on the host CPU (-1). */
+    private fun llamaAssignPartial(weights: List<Long>, nLayer: Int, ngl: Int): List<Int> {
+        val start = maxOf(nLayer + 1 - ngl, 0)
+        val act = minOf(ngl, nLayer + 1)
+        val splits = FloatArray(weights.size)
+        var sum = 0f
+        weights.forEachIndexed { i, w -> sum += w.toFloat(); splits[i] = sum }
+        for (i in splits.indices) splits[i] = if (sum != 0f) splits[i] / sum else (i + 1f) / splits.size
+        return (0..nLayer).map { il ->
+            if (il < start || il - start >= act) -1
+            else ((il - start).toFloat() / act)
+                .let { v -> splits.indexOfFirst { it > v }.let { if (it < 0) splits.size else it } }
+        }
+    }
+
+    @Test fun `coordinator layers stay on its CPU and the rest reproduce the plan`() {
+        for (n in listOf(1, 2, 7, 28, 48, 61, 94)) {
+            for (avails in listOf(listOf(3000L, 3000L), listOf(2500L, 6000L, 1200L), listOf(8000L, 900L, 900L, 5000L), listOf(4000L))) {
+                val devices = avails.mapIndexed { i, a -> if (i == 0) local(a) else worker(i, a) }
+                val plan = Planner.plan(devices, layout(n, layerMb = 4000L / n), Planner.Options(4096))
+                assertTrue(plan.directLocal)
+                val remote = plan.remoteShares
+                if (remote.isEmpty()) {
+                    assertEquals(0, plan.gpuLayers)
+                    continue
+                }
+                val weights = plan.serverTensorSplit.split(',').map { it.toLong() }
+                assertEquals(remote.size, weights.size)
+                val dev = llamaAssignPartial(weights, n, plan.gpuLayers)
+                assertEquals("local layers on host CPU", (0 until plan.localLayers).toList(), (0 until n).filter { dev[it] == -1 })
+                remote.forEachIndexed { j, s ->
+                    assertEquals("n=$n avails=$avails remote $j layers", s.layers?.toList() ?: emptyList<Int>(), (0 until n).filter { dev[it] == j })
+                }
+                assertEquals("output on last remote device", remote.size - 1, dev[n])
+                assertEquals(plan.shares.drop(1).joinToString(",") { it.device.endpoint }, plan.serverRpcList)
+            }
+        }
+    }
+
+    @Test fun `one phone runs everything on its CPU without rpc`() {
+        val plan = Planner.plan(listOf(local(4000)), layout(), Planner.Options(4096))
+        assertTrue(plan.fits && plan.directLocal)
+        assertEquals(28, plan.localLayers)
+        assertEquals(0, plan.gpuLayers)
+        assertTrue(plan.remoteShares.isEmpty())
+    }
+
     @Test fun `loads add up and fit`() {
         val plan = Planner.plan(listOf(local(3000), worker(1, 3000)), layout(), Planner.Options(4096))
         assertTrue(plan.exact)

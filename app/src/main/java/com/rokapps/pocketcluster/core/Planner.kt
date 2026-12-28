@@ -56,12 +56,52 @@ object Planner {
         /** True when built from the GGUF layout: per-device loads are computed, not guessed. */
         val exact: Boolean = false,
         val draftMb: Long = 0,
+        /** Repeating layers in the model (exact plans only). */
+        val nLayers: Int = 0,
     ) {
         val neededMb get() = if (exact) shares.sumOf { it.loadMb } else modelMb + kvMb + draftMb + OVERHEAD_MB
         val fits get() = shares.isNotEmpty() && if (exact) shares.none { it.overloaded } else usableMb >= neededMb
         val rpcList get() = shares.joinToString(",") { it.device.endpoint }
         /** Integer weights; llama.cpp normalises them. */
         val tensorSplit get() = shares.joinToString(",") { it.weight.coerceAtLeast(if (exact) 0 else 1).toString() }
+
+        /**
+         * Exact plans with the coordinator first: its layers (always the first ones) run on its own CPU
+         * inside llama-server instead of through a local rpc-server. llama.cpp keeps layers below
+         * `i_gpu_start = n_layer + 1 - ngl` on the host CPU, which uses the repacked CPU kernels; going
+         * through RPC skipped them and cost a TCP round trip per graph. Measured on a Galaxy S22,
+         * Qwen3-1.7B Q4_K_M: prompt 18 → 36 tok/s, generation 5.5 → 11 tok/s.
+         */
+        val directLocal get() = exact && shares.isNotEmpty() && shares.first().device.isLocal
+        val localLayers get() = if (directLocal) shares.first().layers?.count() ?: 0 else 0
+        /** Devices llama-server reaches over `--rpc` (no local rpc-server when [directLocal]). */
+        val remoteShares get() = if (directLocal) shares.drop(1) else shares
+        /** `-ngl`: the remote layers plus the output layer; 0 when this phone holds everything. */
+        val gpuLayers get() = when {
+            !directLocal -> 999
+            remoteShares.isEmpty() -> 0
+            else -> nLayers + 1 - localLayers
+        }
+        val serverRpcList get() = remoteShares.joinToString(",") { it.device.endpoint }
+        /**
+         * `--tensor-split` over [remoteShares]. With partial offload llama.cpp places layer `il` at
+         * `(il - i_gpu_start) / act_gpu_layers`, so the half-layer boundaries are shifted by the local
+         * layers (same rounding-proof scheme as [Planner.plan]).
+         */
+        val serverTensorSplit: String get() {
+            if (!directLocal) return tensorSplit
+            val start = localLayers
+            val span = nLayers + 1 - start
+            var prev = 0L
+            return remoteShares.mapIndexed { j, s ->
+                val boundary = when {
+                    j == remoteShares.size - 1 -> 2L * span
+                    s.layers == null -> prev // no layers (planner drops such workers; kept for safety)
+                    else -> (2L * (s.layers.last + 1 - start) - 1).coerceAtLeast(0)
+                }
+                (boundary - prev).also { prev = boundary }
+            }.joinToString(",")
+        }
         fun loadMb(share: Share) = if (exact) share.loadMb else (neededMb * share.fraction).toLong()
         val overloaded get() = shares.filter { it.overloaded }
     }
@@ -115,7 +155,7 @@ object Planner {
         val layerCost = LongArray(n) { layout.layerBytes[it] + layout.kvBytes(opts.ctx, it, opts.kvType) }
         val kvTotal = (0 until n).sumOf { layout.kvBytes(opts.ctx, it, opts.kvType) }
         fun basePlan(shares: List<Share>, total: Long) =
-            Plan(shares, layout.totalBytes / MB, kvTotal / MB, total, exact = true, draftMb = draftBytes / MB)
+            Plan(shares, layout.totalBytes / MB, kvTotal / MB, total, exact = true, draftMb = draftBytes / MB, nLayers = n)
         if (usable.isEmpty() || n == 0) return basePlan(emptyList(), 0)
 
         // Fixed costs per device (bytes): compute buffers everywhere, input + draft + host buffers on

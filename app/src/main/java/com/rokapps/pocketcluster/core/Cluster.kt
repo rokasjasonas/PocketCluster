@@ -272,16 +272,36 @@ class Cluster(private val ctx: Context) {
 
     private var localMonitor: kotlinx.coroutines.Job? = null
 
+    /** True while this phone computes its layers inside llama-server (no local rpc-server). */
+    @Volatile private var localDirect = false
+
     /** Once a second while coordinating: this phone's rpc-server + llama-server → [localUsage]. */
-    private suspend fun monitorLocal() {
+    private suspend fun monitorLocal(plan: Planner.Plan) {
         var rpcSampler: ProcSampler? = null
         var serverSampler: ProcSampler? = null
         _localUsage.value = LocalUsage(WorkerActivity(WorkerActivity.Phase.Starting))
+        val share = plan.shares.firstOrNull { it.device.isLocal }
         while (localRpc.isAlive || server.isAlive) {
             if (rpcSampler == null && localRpc.pid > 0) rpcSampler = ProcSampler(localRpc.pid)
             if (serverSampler == null && server.pid > 0) serverSampler = ProcSampler(server.pid)
             val rpc = rpcSampler?.sample()
             val srv = serverSampler?.sample()
+            if (localDirect) {
+                // llama-server itself is this phone's worker: show its memory and CPU as the local share.
+                val ready = _serverState.value is ServerState.Ready
+                _localUsage.update { prev ->
+                    LocalUsage(
+                        WorkerActivity.next(
+                            prev.activity, alive = server.isAlive, exitedWithError = false,
+                            clients = 1, weightsMb = share?.loadMb ?: 0, allocatedMb = share?.loadMb ?: 0,
+                            computedOnce = ready, heldMb = srv?.rssMb ?: prev.activity.heldMb,
+                            rateMbps = srv?.rateMbps ?: 0.0, cores = srv?.cores ?: 0.0, cached = 0, coordinator = null,
+                        ),
+                    )
+                }
+                delay(1000)
+                continue
+            }
             _localUsage.update { prev ->
                 LocalUsage(
                     WorkerActivity.next(
@@ -523,18 +543,22 @@ class Cluster(private val ctx: Context) {
             return fail("$lead${why.replaceFirstChar { it.uppercase() }}. Add workers, lower the context, quantize the KV cache or pick a smaller model.")
         }
 
-        _serverState.value = ServerState.Loading("Starting local worker")
         localRpcLog.reset()
         localClients.value = 0
-        localRpc.start(
-            ctx, listOf(NativeBinaries.rpcServer(ctx).path, "-H", "127.0.0.1", "-p", LOCAL_RPC_PORT.toString()),
-            extraEnv = mapOf("GGML_RPC_DEBUG" to "1"),
-            keepInLog = { line -> RPC_CHATTER.none { line.startsWith(it) } },
-            onLine = rpcLineHandler(localRpcLog, localClients),
-        )
+        localDirect = plan.directLocal
+        if (!plan.directLocal) {
+            // Non-exact plans can't say which layers are ours, so this phone lends through its own rpc-server.
+            _serverState.value = ServerState.Loading("Starting local worker")
+            localRpc.start(
+                ctx, listOf(NativeBinaries.rpcServer(ctx).path, "-H", "127.0.0.1", "-p", LOCAL_RPC_PORT.toString()),
+                extraEnv = mapOf("GGML_RPC_DEBUG" to "1"),
+                keepInLog = { line -> RPC_CHATTER.none { line.startsWith(it) } },
+                onLine = rpcLineHandler(localRpcLog, localClients),
+            )
+        }
         localMonitor?.cancel()
-        localMonitor = scope.launch { monitorLocal() }
-        if (!waitForPort("127.0.0.1", LOCAL_RPC_PORT, 10_000)) return fail("Local rpc-server did not start")
+        localMonitor = scope.launch { monitorLocal(plan) }
+        if (!plan.directLocal && !waitForPort("127.0.0.1", LOCAL_RPC_PORT, 10_000)) return fail("Local rpc-server did not start")
 
         _serverState.value = ServerState.Loading("Loading model across ${plan.shares.size} device(s)")
         var rpcError: String? = null
@@ -555,12 +579,14 @@ class Cluster(private val ctx: Context) {
             "--api-key", apiKey,
             "-c", contextSize.toString(),
             "-np", "1",
-            "-ngl", "999",
+            "-ngl", plan.gpuLayers.toString(),
             "--fit", "off",
-            "--rpc", plan.rpcList,
-            "--tensor-split", plan.tensorSplit,
+        ) + (if (plan.remoteShares.isEmpty()) emptyList() else listOf(
+            "--rpc", plan.serverRpcList,
+            "--tensor-split", plan.serverTensorSplit,
+        )) + listOf(
             "--alias", model.name.removeSuffix(".gguf"),
-        ) + extra) { line ->
+        ) + CpuTopology.serverArgs() + extra) { line ->
             // llama-server does NOT abort when an RPC endpoint is unreachable: it silently loads
             // everything onto the remaining devices. Treat that as a hard failure.
             if ("Failed to connect" in line) rpcError = line.substringAfter("E ").trim()

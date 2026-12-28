@@ -47,9 +47,22 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
   are set in `NativeBinaries.env` — rpc-server `-c` dies without a writable cache dir.
 - CPU backends are `GGML_BACKEND_DL` + `GGML_CPU_ALL_VARIANTS`: ggml dlopens the best
   `libggml-cpu-android_armv*.so` from the executable's directory at runtime.
-- The coordinator runs its OWN rpc-server on 127.0.0.1:28053 and lists it first in `--rpc`.
-  With a CPU-only host and `-ngl 999`, llama.cpp would otherwise put every layer on remote RPC
-  devices and leave the coordinator's RAM unused.
+- Exact plans (`Plan.directLocal`): the coordinator computes ITS layers (always the first ones) on its
+  own CPU inside llama-server, with `-ngl` = remote layers + output (`Plan.gpuLayers`; 0 = one phone,
+  no `--rpc` at all) and `--tensor-split` over the remote devices only (`Plan.serverTensorSplit`,
+  boundaries shifted: llama.cpp places layer il at (il − i_gpu_start)/act_gpu_layers, see
+  `ExactPlannerTest`). Layers below i_gpu_start use the CPU backend's repacked kernels; through a
+  local rpc-server they didn't, plus a TCP hop per graph. Measured S22, Qwen3-1.7B Q4_K_M: prompt
+  18 → 36 tok/s, generation 5.5 → 11; Q4_0 (ARM repack-friendly) 49 / 15.7. Never `-ngl 999` with a
+  CPU-only host: every layer would go to remote RPC devices and leave the coordinator's RAM unused.
+- Non-exact plans (no GGUF layout) still run the coordinator's own rpc-server on 127.0.0.1:28053,
+  listed first in `--rpc`, with `-ngl 999`. In direct mode `Cluster.monitorLocal` reports
+  llama-server itself as the local worker.
+- CPU threads (`CpuTopology.serverArgs`): `-t N -C mask` over the non-little cores this process may
+  use (`Cpus_allowed_list`). Samsung's cpusets: top-app 0-7, foreground 0-6, background 0-2; the app
+  itself sat in "moderate" 0-2 while its foreground service ran. When only little cores are allowed
+  it doesn't pin (pinning to 0-2 is worse than the scheduler). S22: 4 threads anywhere 11.1 tok/s,
+  pinned to big cores 13.2.
 - rpc-server reports TOTAL RAM as free, so `--fit off` and an explicit `--tensor-split` from
   Planner (based on each phone's `availMem`) are mandatory.
 - llama-server does NOT abort if an `--rpc` endpoint is unreachable; it logs
