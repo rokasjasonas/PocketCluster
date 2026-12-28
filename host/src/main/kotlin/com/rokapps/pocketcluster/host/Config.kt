@@ -1,0 +1,73 @@
+package com.rokapps.pocketcluster.host
+
+import com.rokapps.pocketcluster.core.KvType
+import java.io.File
+import java.util.Properties
+
+/**
+ * Settings from `~/.config/pocketcluster/host.properties`, overridden by `--key value` flags.
+ * `model=auto` picks the biggest model in [modelsDir] that fits the phones connected right now.
+ */
+data class Config(
+    val model: String = "auto",
+    val modelsDir: File = home(".cache/pocketcluster/models"),
+    val ctx: Int = 16384,
+    val kv: KvType = KvType.Q8_0,
+    val split: SplitMode = SplitMode.AUTO,
+    val listen: String = "127.0.0.1",
+    val port: Int = 18080,
+    val apiKeyFile: File? = null,
+    val alias: String = "cluster",
+    /** MB of this computer's RAM that may hold layers; 0 = phones only. */
+    val hostMb: Long = 0,
+    val threads: Int = 4,
+    val llamaDir: File? = null,
+    /** Use emulators as workers too (testing only: they live in this computer's RAM). */
+    val emulators: Boolean = false,
+    /** Restart onto a newly plugged phone once the server is idle. */
+    val autoGrow: Boolean = true,
+    val extraArgs: List<String> = emptyList(),
+) {
+    fun llamaDir(tag: String) = llamaDir ?: home(".local/share/pocketcluster/llama-$tag")
+
+    companion object {
+        val FILE = home(".config/pocketcluster/host.properties")
+        val STATE_DIR = home(".local/state/pocketcluster-host")
+
+        fun home(rel: String) = File(System.getProperty("user.home"), rel)
+
+        private fun path(s: String) = File(if (s.startsWith("~/")) System.getProperty("user.home") + s.substring(1) else s)
+
+        fun load(flags: Map<String, String>, file: File = FILE): Config {
+            val props = Properties()
+            if (file.isFile) file.reader().use { props.load(it) }
+            val all = props.stringPropertyNames().associateWith { props.getProperty(it).trim() } + flags
+            val d = Config()
+            fun s(k: String) = all[k]?.takeIf { it.isNotEmpty() }
+            val unknown = all.keys - KEYS
+            require(unknown.isEmpty()) { "unknown setting(s): ${unknown.joinToString()} (known: ${KEYS.joinToString()})" }
+            return Config(
+                model = s("model") ?: d.model,
+                modelsDir = s("modelsDir")?.let(::path) ?: d.modelsDir,
+                ctx = s("ctx")?.toInt() ?: d.ctx,
+                kv = s("kv")?.let { KvType.valueOf(it.uppercase()) } ?: d.kv,
+                split = s("split")?.let(SplitMode::parse) ?: d.split,
+                listen = s("listen") ?: d.listen,
+                port = s("port")?.toInt() ?: d.port,
+                apiKeyFile = s("apiKeyFile")?.let(::path),
+                alias = s("alias") ?: d.alias,
+                hostMb = s("hostMb")?.toLong() ?: d.hostMb,
+                threads = s("threads")?.toInt() ?: d.threads,
+                llamaDir = s("llamaDir")?.let(::path),
+                emulators = s("emulators")?.toBoolean() ?: d.emulators,
+                autoGrow = s("autoGrow")?.toBoolean() ?: d.autoGrow,
+                extraArgs = s("extraArgs")?.split(Regex("\\s+"))?.filter { it.isNotEmpty() } ?: d.extraArgs,
+            )
+        }
+
+        val KEYS = setOf(
+            "model", "modelsDir", "ctx", "kv", "split", "listen", "port", "apiKeyFile", "alias",
+            "hostMb", "threads", "llamaDir", "emulators", "autoGrow", "extraArgs",
+        )
+    }
+}

@@ -2,8 +2,10 @@
 
 Android app that pools several phones into one llama.cpp cluster: workers lend RAM/CPU over
 llama.cpp's RPC backend, one coordinator phone loads the model across all of them and hosts an
-OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, package
-`com.rokapps.pocketcluster`. Sideload-only (no Play constraints assumed).
+OpenAI-compatible server. Kotlin + Jetpack Compose, `:app` module, package
+`com.rokapps.pocketcluster`. Sideload-only (no Play constraints assumed). `:host` is the
+"host mode" CLI (`pocketcluster-host`, Kotlin/JVM): a Linux computer is the coordinator and USB
+phones are workers — see `host/README.md`.
 
 ## Layout
 - `scripts/build-llama.sh` — cross-compiles llama.cpp (tag pinned in `llama.cpp.version`) with the
@@ -100,6 +102,26 @@ OpenAI-compatible server. Kotlin + Jetpack Compose, single `:app` module, packag
   rest by name. `LocalModel` groups parts; incomplete sets are flagged.
 - Ports are deliberately below 32768 (status 28051, worker RPC 28052, local RPC 28053, API 8080):
   a real Pixel 4 had 50012–50059 (incl. llama.cpp's default 50052) already bound.
+
+## Host mode (`:host`, don't break these)
+- `host/` compiles `core/Planner.kt` + `core/Gguf.kt` from the app unchanged (Sync task
+  `sharedCore`): keep both free of Android imports. `HostTest` covers adb parsing, plans, config.
+- Phones are driven only through adb: TestControl (`state`, `server-stop`, `worker-start`), forwards
+  29100+2i (status) / 29101+2i (RPC) per serial in `~/.config/pocketcluster/host-ports.properties`.
+  `adb forward --remove` needs `-s` when several devices are attached.
+- Android cpusets: a child process stays in the cpuset its app had when it was SPAWNED. A worker
+  started over adb with the screen off got cpuset `background` (S22: CPUs 0-2) and a 585-token
+  request took >10 min. adb (shell uid) can't write `/dev/cpuset/*/cgroup.procs`, so
+  `Supervisor.ensureFastCores` restarts the worker with MainActivity on screen (born in `top-app`
+  0-7, kept after Home + screen-off). Applies to app workers started from the background too.
+- llama.cpp for the computer = the official `llama-<tag>-bin-ubuntu-x64` release of the SAME tag as
+  `llama.cpp.version` (`pocketcluster-host setup`); slim Debian lacks libgomp, setup fetches it.
+- `-sm tensor` (b13468, "experimental") works with RPC devices: identical output, 2 PC-local
+  workers prompt 59 → 104 tok/s, generation 11.7 → 17.2. `split=auto` uses it with ≥2 phones;
+  memory per phone is an estimate (`HostPlanner.tensorPlan`, +10%), not an exact replay. Over USB
+  it is unmeasured until a second real phone is attached.
+- Qwen3.5-9B IQ2_XXS on one S22 (layer, 16K q8_0): planned 2984 MB, rpc-server allocated 3047 (KV +
+  compute 436: the 248K-vocab compute buffer exceeds `COMPUTE_MB`). Prompt 3.8 tok/s, gen 2.5.
 
 ## Exact plan, KV, draft, recovery (don't break these)
 - `Planner.plan(devices, layout, opts)` mirrors b13468 `load_tensors`: cumulative normalised split
@@ -198,14 +220,15 @@ Commands: `adb shell am broadcast -a com.rokapps.pocketcluster.TEST -n com.rokap
 ```sh
 export JAVA_HOME=~/.gradle/jdks/eclipse_adoptium-17-amd64-linux.2   # system java is a JRE (no javac)
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
+./gradlew :host:test :host:distZip        # host/build/distributions/pocketcluster-host-<v>.zip
 ```
 `local.properties` (gitignored) must contain `sdk.dir=/home/rokas/Android/Sdk`; copy it into a
 fresh worktree. Signing: `pocketcluster.keystore` in `~/.gradle/gradle.properties` points at
 `~/.config/pocketcluster/signing.keystore` (copy of the debug key that signed v0.1–v0.8, SHA-256
 cf09bed3…); without it the machine's own debug key is used and updates won't install over old builds.
 Versions come from git tags (`vX.Y.Z`; `-dev` suffix off-tag): tag before a
-release build. Release artifact: debug-signed APK `PocketCluster-<tag>-debug.apk` (arm64-v8a +
-x86_64; x86_64 exists for emulator testing).
+release build. Release artifacts: debug-signed APK `PocketCluster-<tag>-debug.apk` (arm64-v8a +
+x86_64; x86_64 exists for emulator testing) and `PocketCluster-<tag>-host.zip` (`:host:distZip`).
 
 ## Testing "Free up RAM"
 Pixel 4 (Android 13) exercises the direct path. The API 36 emulator exercises Shizuku: install the

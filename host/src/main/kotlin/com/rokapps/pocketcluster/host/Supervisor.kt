@@ -1,0 +1,305 @@
+package com.rokapps.pocketcluster.host
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Properties
+import java.util.concurrent.TimeUnit
+
+/**
+ * Keeps one llama-server running on this computer over every USB phone that has PocketCluster:
+ * phones are switched to Worker, reached through `adb forward`, planned with the app's Planner,
+ * and the server is restarted (re-planned) when a phone drops out or a new one is plugged in.
+ */
+class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private val info: BuildInfo = BuildInfo.load()) {
+
+    private val stateDir = Config.STATE_DIR.apply { mkdirs() }
+    private val stateFile = File(stateDir, "state.json")
+    private val pidFile = File(stateDir, "llama-server.pid")
+    private val serverLog = File(stateDir, "llama-server.log")
+    private val portsFile = File(Config.FILE.parentFile, "host-ports.properties")
+    @Volatile private var server: Process? = null
+    /** Models llama.cpp refused to split by tensor (architecture not supported): they get layer mode. */
+    private val noTensor = HashSet<String>()
+
+    fun log(msg: String) = println("${java.time.LocalTime.now().withNano(0)} $msg")
+
+    // ---- phones ----
+
+    /** Stable forwarded ports per phone serial, so a replug gets the same endpoint. */
+    private fun portIndex(serial: String): Int {
+        val p = Properties()
+        if (portsFile.isFile) portsFile.reader().use { p.load(it) }
+        p.getProperty(serial)?.toIntOrNull()?.let { return it }
+        val idx = (p.values.mapNotNull { (it as String).toIntOrNull() }.maxOrNull() ?: -1) + 1
+        p.setProperty(serial, idx.toString())
+        portsFile.parentFile.mkdirs()
+        portsFile.writer().use { p.store(it, "pocketcluster-host: forwarded port slot per phone") }
+        return idx
+    }
+
+    /** USB phones (and emulators when enabled) that have the app installed. */
+    fun candidates(): List<Adb.Device> = adb.devices()
+        .filter { it.ready && (it.usb || (cfg.emulators && it.emulator)) }
+        .filter { adb.hasApp(it.serial) }
+        .sortedBy { it.serial }
+
+    /** Makes [d] a worker, forwards its ports and reads its status. Null when it can't be used. */
+    fun prepare(d: Adb.Device): Phone? {
+        val st = adb.control(d.serial, "state") ?: run { log("${d.serial}: app did not answer"); return null }
+        if (st.optString("role") != "Worker") {
+            if (st.optString("server") != "Off") {
+                log("${d.serial}: stopping its own server (it becomes a worker)")
+                adb.control(d.serial, "server-stop"); Thread.sleep(2500)
+            }
+            adb.control(d.serial, "worker-start")
+            Thread.sleep(2000)
+        }
+        ensureFastCores(d)
+        val i = portIndex(d.serial)
+        val statusPort = BASE_PORT + 2 * i
+        val rpcPort = statusPort + 1
+        if (!adb.forward(d.serial, statusPort, STATUS_PORT) || !adb.forward(d.serial, rpcPort, RPC_PORT)) {
+            log("${d.serial}: adb forward failed"); return null
+        }
+        repeat(15) {
+            val s = status(statusPort)
+            if (s != null && s.optString("role") == "worker") {
+                return Phone(
+                    d.serial, s.optString("name").ifEmpty { d.model.ifEmpty { d.serial } } + " (${d.serial.takeLast(4)})",
+                    statusPort, rpcPort, s.optLong("availMb"), s.optLong("limitMb"), s.optString("version"),
+                )
+            }
+            Thread.sleep(1000)
+        }
+        log("${d.serial}: worker did not come up"); return null
+    }
+
+    /**
+     * Android puts a process into the cpuset its app had when the process was STARTED and never moves
+     * it: a worker started while the app sat in the background (screen off, started over adb) runs
+     * its rpc-server on the little cores only (Galaxy S22: cpuset "background" = 0-2, a 1.7B model
+     * took over 10 minutes for one 585-token request). adb can't move it (cpuset files belong to
+     * system), so the worker is restarted with the app on screen: it is then born in "top-app"
+     * (0-7) and keeps that after Home and screen-off.
+     */
+    private fun ensureFastCores(d: Adb.Device) {
+        repeat(2) { attempt ->
+            val (allowed, possible) = adb.workerCpus(d.serial) ?: return
+            if (allowed == possible) return
+            log("${d.serial}: worker may only use CPUs $allowed of $possible — restarting it with the app on screen")
+            adb.control(d.serial, "worker-stop"); Thread.sleep(1500)
+            adb.bringAppToFront(d.serial); Thread.sleep(2500)
+            adb.control(d.serial, "worker-start"); Thread.sleep(3000)
+            adb.sendHomeAndSleep(d.serial)
+            if (attempt == 1) adb.workerCpus(d.serial)?.let { (a, p) ->
+                if (a != p) log("${d.serial}: still limited to CPUs $a — unlock the phone (no PIN) so the app can come to the front")
+            }
+        }
+    }
+
+    fun status(port: Int): JSONObject? = runCatching {
+        val c = URL("http://127.0.0.1:$port/status?from=${enc(hostName())}&using=1").openConnection() as HttpURLConnection
+        c.connectTimeout = 1500; c.readTimeout = 2500
+        try { JSONObject(c.inputStream.bufferedReader().readText()) } finally { c.disconnect() }
+    }.getOrNull()
+
+    // ---- the loop ----
+
+    fun run() {
+        Runtime.getRuntime().addShutdownHook(Thread { stopServer(); writeState("stopped", "supervisor exited") })
+        killStray()
+        var failures = 0
+        while (true) {
+            val reason = runOnce()
+            failures = if (reason.startsWith("grow:")) 0 else failures + 1
+            val wait = if (failures == 0) 2L else minOf(60L, 5L * failures)
+            log("restarting in ${wait}s — $reason")
+            Thread.sleep(wait * 1000)
+        }
+    }
+
+    /** One plan → load → serve cycle; returns why it ended. */
+    private fun runOnce(): String {
+        val phones = candidates().mapNotNull(::prepare)
+        if (phones.isEmpty()) {
+            writeState("waiting", "no USB phone with PocketCluster")
+            return "waiting for phones (plug one in, enable USB debugging)"
+        }
+        phones.filter { v -> v.version.isNotEmpty() && v.version.removeSuffix("-dev") != info.version.removeSuffix("-dev") }
+            .forEach { log("WARNING ${it.name} runs app ${it.version}, host is ${info.version}: llama.cpp/RPC may differ") }
+
+        val (model, hp) = choose(phones) ?: run {
+            writeState("failed", "no model fits ${phones.size} phone(s) at ctx ${cfg.ctx}", phones)
+            return "nothing fits"
+        }
+        log("model ${model.name} on ${phones.size} phone(s)\n" + HostPlanner.describe(hp).trimEnd())
+        if (!hp.fits) {
+            writeState("failed", "${model.name} does not fit", phones, hp, model)
+            return "${model.name} does not fit"
+        }
+        return serve(model, hp, phones)
+    }
+
+    /** The configured model, or with `model=auto` the biggest one that fits. */
+    fun choose(phones: List<Phone>): Pair<LocalModel, HostPlan>? {
+        val hostAvail = memAvailableMb()
+        fun planFor(m: LocalModel): HostPlan {
+            val mode = if (cfg.split == SplitMode.AUTO && m.name in noTensor) SplitMode.LAYER else cfg.split
+            return HostPlanner.plan(phones, m.layout, cfg.ctx, cfg.kv, mode, hostAvail, cfg.hostMb)
+        }
+        if (cfg.model != "auto") {
+            val m = Models.resolve(cfg.model, cfg.modelsDir) ?: error("model ${cfg.model} not found (looked in ${cfg.modelsDir})")
+            return m to planFor(m)
+        }
+        return Models.biggestFirst(Models.scan(cfg.modelsDir)).asSequence().map { it to planFor(it) }.firstOrNull { it.second.fits }
+    }
+
+    private fun serve(model: LocalModel, hp: HostPlan, phones: List<Phone>): String {
+        val dir = cfg.llamaDir(info.llamaTag)
+        val bin = File(dir, "llama-server")
+        check(bin.canExecute()) { "llama-server not found in $dir — run: pocketcluster-host setup" }
+        val cmd = buildList {
+            add(bin.path); add("-m"); add(model.file.path)
+            addAll(listOf("--host", cfg.listen, "--port", cfg.port.toString(), "--alias", cfg.alias))
+            cfg.apiKeyFile?.let { addAll(listOf("--api-key-file", it.path)) }
+            addAll(listOf("-c", cfg.ctx.toString(), "-np", "1", "-t", cfg.threads.toString()))
+            addAll(listOf("-fa", "on", "-ctk", cfg.kv.flag, "-ctv", cfg.kv.flag))
+            addAll(hp.args)
+            addAll(cfg.extraArgs)
+        }
+        if (serverLog.exists()) serverLog.renameTo(File(stateDir, "llama-server.log.1"))
+        log("starting: " + cmd.joinToString(" "))
+        writeState("loading", "loading ${model.name}", phones, hp, model)
+        val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+        pb.environment()["LD_LIBRARY_PATH"] = dir.path
+        val p = pb.start().also { server = it }
+        pidFile.writeText(p.pid().toString())
+        val rpcErr = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        Thread {
+            serverLog.bufferedWriter().use { w ->
+                p.inputStream.bufferedReader().forEachLine { line ->
+                    w.write(line); w.newLine(); w.flush()
+                    // llama-server keeps going on fewer devices when an RPC endpoint is unreachable.
+                    if ("Failed to connect" in line) rpcErr.set(line.trim())
+                    if ("SPLIT_MODE_TENSOR" in line && ("not implemented" in line || "not supported" in line)) noTensor += model.name
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val loadStart = System.currentTimeMillis()
+        while (true) {
+            rpcErr.get()?.let { stopServer(); return "phone unreachable: $it" }
+            if (!p.isAlive) {
+                if (hp.mode == SplitMode.TENSOR && model.name in noTensor) return "grow: ${model.name} can't be split by tensor, using layers"
+                return "llama-server exited (${p.exitValue()}) — see ${serverLog.path}"
+            }
+            if (health()) break
+            if (System.currentTimeMillis() - loadStart > 45 * 60_000L) { stopServer(); return "load timed out" }
+            Thread.sleep(1000)
+        }
+        val loadS = (System.currentTimeMillis() - loadStart) / 1000
+        log("READY on http://${cfg.listen}:${cfg.port}/v1 (model \"${cfg.alias}\") after ${loadS}s")
+        writeState("ready", "loaded in ${loadS}s", phones, hp, model)
+
+        // Serving: watch the server, every planned phone, and new phones.
+        val planned = phones.associateBy { it.serial }
+        val misses = HashMap<String, Int>()
+        var idleTicks = 0
+        while (true) {
+            Thread.sleep(3000)
+            if (!p.isAlive) return "llama-server exited (${p.exitValue()})"
+            rpcErr.get()?.let { stopServer(); return "phone unreachable: $it" }
+            val devs = adb.devices()
+            for (ph in planned.values) {
+                val gone = devs.none { it.serial == ph.serial && it.ready }
+                val s = if (gone) null else status(ph.statusPort)
+                val bad = s == null || s.optString("role") != "worker"
+                misses[ph.serial] = if (bad) (misses[ph.serial] ?: 0) + 1 else 0
+                if (gone || misses.getValue(ph.serial) >= 5) {
+                    stopServer(); return "lost ${ph.name}" + if (gone) " (unplugged)" else " (no status for 15 s)"
+                }
+            }
+            if (cfg.autoGrow) {
+                val fresh = devs.filter { it.ready && it.serial !in planned && (it.usb || (cfg.emulators && it.emulator)) }
+                    .filter { adb.hasApp(it.serial) }
+                idleTicks = if (fresh.isNotEmpty() && idle()) idleTicks + 1 else 0
+                if (idleTicks >= 2) { stopServer(); return "grow: new phone ${fresh.joinToString { it.serial }}" }
+            }
+        }
+    }
+
+    // ---- server helpers ----
+
+    private fun apiKey() = cfg.apiKeyFile?.takeIf { it.isFile }?.readLines()?.firstOrNull { it.isNotBlank() }?.trim()
+
+    private fun get(path: String, timeoutMs: Int = 2000): Pair<Int, String>? = runCatching {
+        val c = URL("http://127.0.0.1:${cfg.port}$path").openConnection() as HttpURLConnection
+        c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
+        apiKey()?.let { c.setRequestProperty("Authorization", "Bearer $it") }
+        try { c.responseCode to (if (c.responseCode < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty() } finally { c.disconnect() }
+    }.getOrNull()
+
+    private fun health() = get("/health")?.first == 200
+
+    /** No slot is busy (so a restart interrupts nobody). */
+    private fun idle(): Boolean {
+        val (code, body) = get("/slots") ?: return false
+        if (code != 200) return false
+        return runCatching { JSONArray(body).let { a -> (0 until a.length()).none { a.getJSONObject(it).optBoolean("is_processing") } } }.getOrDefault(false)
+    }
+
+    fun stopServer() {
+        server?.let { p ->
+            p.destroy()
+            if (!p.waitFor(10, TimeUnit.SECONDS)) p.destroyForcibly()
+        }
+        server = null
+        pidFile.delete()
+    }
+
+    /** A llama-server left behind by a supervisor that was killed. */
+    private fun killStray() {
+        val pid = pidFile.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull() ?: return
+        ProcessHandle.of(pid).ifPresent { h -> if (h.info().command().orElse("").endsWith("llama-server")) { log("killing stray llama-server $pid"); h.destroy() } }
+        pidFile.delete()
+    }
+
+    private fun writeState(state: String, note: String, phones: List<Phone> = emptyList(), hp: HostPlan? = null, model: LocalModel? = null) {
+        val o = JSONObject()
+            .put("state", state).put("note", note).put("since", System.currentTimeMillis())
+            .put("version", info.version).put("llamaTag", info.llamaTag)
+            .put("url", "http://${cfg.listen}:${cfg.port}/v1").put("alias", cfg.alias)
+            .put("ctx", cfg.ctx).put("kv", cfg.kv.flag).put("split", hp?.mode?.flag ?: cfg.split.flag)
+            .put("model", model?.name ?: "").put("pid", server?.pid() ?: 0)
+            .put("phones", JSONArray(phones.map { JSONObject().put("serial", it.serial).put("name", it.name).put("statusPort", it.statusPort).put("rpcPort", it.rpcPort).put("availMb", it.availMb).put("version", it.version) }))
+            .put("plan", hp?.let { HostPlanner.describe(it) } ?: "")
+        stateFile.writeText(o.toString(2))
+    }
+
+    companion object {
+        const val STATUS_PORT = 28051
+        const val RPC_PORT = 28052
+        /** Phone i: status on BASE_PORT + 2i, RPC on BASE_PORT + 2i + 1. */
+        const val BASE_PORT = 29100
+
+        fun memAvailableMb(): Long = runCatching {
+            File("/proc/meminfo").readLines().first { it.startsWith("MemAvailable:") }.split(Regex("\\s+"))[1].toLong() / 1024
+        }.getOrDefault(0)
+
+        fun hostName(): String = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("host")
+        private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")
+    }
+}
+
+data class BuildInfo(val version: String, val llamaTag: String) {
+    companion object {
+        fun load(): BuildInfo {
+            val p = Properties()
+            BuildInfo::class.java.getResourceAsStream("/pocketcluster-host.properties")?.use { p.load(it) }
+            return BuildInfo(p.getProperty("version", "dev"), p.getProperty("llamaTag", "b13468"))
+        }
+    }
+}

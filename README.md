@@ -4,7 +4,14 @@ Pool several Android phones into one local AI cluster. Every phone lends its RAM
 that no single phone could load, and one phone hosts an OpenAI-compatible server for it.
 Built on llama.cpp's RPC backend. Sideload-only for now.
 
-## Use
+## Host mode: a computer coordinates, USB phones lend RAM
+Plug the phones into a Linux computer and run `pocketcluster-host up` (release zip, or
+`./gradlew :host:installDist`). It switches every USB phone to Worker, picks the biggest model
+that fits, serves it at `http://127.0.0.1:18080/v1` and re-plans when a phone is added or lost.
+With two or more phones it splits every layer across them (`-sm tensor`) so they compute
+together. See [host/README.md](host/README.md).
+
+## Use (phones only)
 1. Install the APK on every phone; keep them on the same Wi-Fi and plugged in.
 2. On each helper phone: **Cluster → Start as worker**. Workers on the same Wi-Fi show up by
    themselves; if the router filters mDNS, **Cluster → Search network** sweeps the subnet.
