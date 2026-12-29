@@ -116,10 +116,11 @@ object Planner {
     /**
      * What a phone can lend without the system killing it. Android starts killing background
      * work well before availMem reaches zero, and the coordinator also hosts llama-server itself.
+     * [SAFETY_FRACTION] of availMem stays free on top of the fixed reserve.
      */
     fun usableMb(availMb: Long, isLocal: Boolean): Long {
         val reserve = if (isLocal) LOCAL_RESERVE_MB else WORKER_RESERVE_MB
-        return (availMb * 0.85 - reserve).toLong().coerceAtLeast(0)
+        return (availMb * (1 - SAFETY_FRACTION) - reserve).toLong().coerceAtLeast(0)
     }
 
     /** Smallest positive limit, or 0 when neither side set one. */
@@ -232,6 +233,8 @@ object Planner {
 
     private fun ceilMb(bytes: Long) = (bytes + MB - 1) / MB
 
+    /** Was 0.15 until v0.13.1; 10% on the user's request once the phones ran only the worker. */
+    const val SAFETY_FRACTION = 0.10
     const val LOCAL_RESERVE_MB = 700L
     const val WORKER_RESERVE_MB = 300L
     const val OVERHEAD_MB = 300L
