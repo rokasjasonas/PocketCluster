@@ -6,7 +6,11 @@ import com.rokapps.pocketcluster.core.Planner
 
 /** How llama.cpp spreads the model over the phones. */
 enum class SplitMode(val flag: String) {
-    /** TENSOR with two or more phones, LAYER with one (and for models llama.cpp can't split by tensor). */
+    /**
+     * The best mode for the link the phones are on. Over adb/USB that is LAYER: tensor mode syncs
+     * the phones ~2× per layer per token, and one adb round trip costs 7–16 ms (measured), so
+     * generation fell from 1.73 to 0.38 tok/s on two phones (prompt rose 2.2 → 3.8).
+     */
     AUTO("auto"),
     /** Each phone holds whole layers; for every token the phones run one after another. */
     LAYER("layer"),
@@ -14,7 +18,9 @@ enum class SplitMode(val flag: String) {
      * Every layer is cut across all phones (llama.cpp `-sm tensor`, experimental in b13468): the
      * phones compute each token together, at the cost of a sync per layer. Needs ≥2 phones.
      * Measured with two RPC workers on one PC (Qwen3-0.6B): prompt 59 → 104 tok/s, generation
-     * 11.7 → 17.2 tok/s, identical output; over USB the per-layer sync costs more (not yet measured).
+     * 11.7 → 17.2 tok/s, identical output. Over adb (Pixel 4 + Galaxy S22, Qwen3.5-9B IQ2_M):
+     * prompt 2.2 → 3.8 tok/s but generation 1.73 → 0.38 tok/s, so it only pays off for long prompts
+     * or a low-latency link. The workers also talk to each other directly (see [commPort]).
      */
     TENSOR("tensor");
 
@@ -66,7 +72,7 @@ object HostPlanner {
     ): HostPlan {
         val devs = devices(phones, hostAvailMb, hostLimitMb)
         val opts = Planner.Options(ctx, kv)
-        if (mode != SplitMode.LAYER && phones.size >= 2) {
+        if (mode == SplitMode.TENSOR && phones.size >= 2) {
             val p = tensorPlan(devs.filter { !it.isLocal }, layout, opts)
             return HostPlan(SplitMode.TENSOR, p, listOf("-sm", "tensor", "-ngl", "999", "--fit", "off", "--rpc", p.rpcList, "--tensor-split", p.tensorSplit))
         }
@@ -93,6 +99,19 @@ object HostPlanner {
             Planner.Share(d, d.usableMb, f, load, 0 until n, hasOutput = true, weight = d.usableMb)
         }
         return Planner.Plan(shares, layout.totalBytes / MB, kvTotal / MB, capSum.toLong(), exact = true, nLayers = n)
+    }
+
+    /**
+     * Tensor mode's all-reduce goes worker to worker: llama.cpp tells rank 0 (the first `--rpc`
+     * endpoint) to listen on its RPC port + 1000 and every other rank to connect to rank 0's
+     * *endpoint host* on that port. Through adb that host is 127.0.0.1, which on a phone is the
+     * phone itself, so rank 0 waited in accept() forever and the load hung after the weights.
+     * The supervisor therefore forwards this port to rank 0 and `adb reverse`s it on the others.
+     */
+    fun commPort(hp: HostPlan): Int? {
+        if (hp.mode != SplitMode.TENSOR) return null
+        val ep = hp.plan.shares.firstOrNull()?.device?.endpoint ?: return null
+        return ep.substringAfterLast(':').toIntOrNull()?.plus(1000)
     }
 
     /** Human-readable plan, one line per device. */

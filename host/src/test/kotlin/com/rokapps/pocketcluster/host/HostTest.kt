@@ -77,9 +77,15 @@ class HostTest {
         assertEquals(SplitMode.LAYER, HostPlanner.plan(listOf(phone(0, 4000)), layout, 8192, KvType.Q8_0, SplitMode.TENSOR).mode)
     }
 
-    @Test fun `auto splits by tensor with two phones and by layer with one`() {
-        assertEquals(SplitMode.TENSOR, HostPlanner.plan(listOf(phone(0, 4000), phone(1, 4000)), layout, 8192, KvType.Q8_0, SplitMode.AUTO).mode)
-        assertEquals(SplitMode.LAYER, HostPlanner.plan(listOf(phone(0, 4000)), layout, 8192, KvType.Q8_0, SplitMode.AUTO).mode)
+    @Test fun `auto splits by layer over usb, tensor only when asked`() {
+        assertEquals(SplitMode.LAYER, HostPlanner.plan(listOf(phone(0, 4000), phone(1, 4000)), layout, 8192, KvType.Q8_0, SplitMode.AUTO).mode)
+        assertEquals(SplitMode.TENSOR, HostPlanner.plan(listOf(phone(0, 4000), phone(1, 4000)), layout, 8192, KvType.Q8_0, SplitMode.TENSOR).mode)
+    }
+
+    @Test fun `tensor comm port is rank 0's forwarded rpc port plus 1000`() {
+        val t = HostPlanner.plan(listOf(phone(1, 3000), phone(0, 4000)), layout, 8192, KvType.Q8_0, SplitMode.TENSOR)
+        assertEquals(29103 + 1000, HostPlanner.commPort(t))
+        assertEquals(null, HostPlanner.commPort(HostPlanner.plan(listOf(phone(0, 4000), phone(1, 4000)), layout, 8192, KvType.Q8_0, SplitMode.LAYER)))
     }
 
     @Test fun `size labels become parameter counts`() {

@@ -28,6 +28,9 @@ class Adb(private val adb: String = "adb") {
 
     fun forward(serial: String, local: Int, remote: Int) = run("-s", serial, "forward", "tcp:$local", "tcp:$remote").first == 0
 
+    /** On the phone, 127.0.0.1:[remote] leads to this computer's port [local]. */
+    fun reverse(serial: String, remote: Int, local: Int) = run("-s", serial, "reverse", "tcp:$remote", "tcp:$local").first == 0
+
     fun removeForward(serial: String, local: Int) { run("-s", serial, "forward", "--remove", "tcp:$local") }
 
     /** CPUs the phone's rpc-server may run on, and all CPUs the phone has (both like "0-7"); null if it isn't running. */

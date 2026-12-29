@@ -117,9 +117,17 @@ phones are workers — see `host/README.md`.
 - llama.cpp for the computer = the official `llama-<tag>-bin-ubuntu-x64` release of the SAME tag as
   `llama.cpp.version` (`pocketcluster-host setup`); slim Debian lacks libgomp, setup fetches it.
 - `-sm tensor` (b13468, "experimental") works with RPC devices: identical output, 2 PC-local
-  workers prompt 59 → 104 tok/s, generation 11.7 → 17.2. `split=auto` uses it with ≥2 phones;
-  memory per phone is an estimate (`HostPlanner.tensorPlan`, +10%), not an exact replay. Over USB
-  it is unmeasured until a second real phone is attached.
+  workers prompt 59 → 104 tok/s, generation 11.7 → 17.2. Over adb (Pixel 4 + S22, 9B IQ2_M) it
+  LOSES: prompt 2.2 → 3.8 but generation 1.73 → 0.38 tok/s (≈2 syncs per layer per token, adb
+  round trip 7–16 ms). So `split=auto` = LAYER; tensor only when asked. Memory per phone in tensor
+  mode is an estimate (`HostPlanner.tensorPlan`, +10%), not an exact replay.
+- Tensor mode's workers talk to each other: rank 0 (first `--rpc` endpoint) listens on its RPC port
+  + 1000, the others connect to rank 0's endpoint HOST on that port — 127.0.0.1 through adb, i.e.
+  themselves. Rank 0 then blocks in accept() forever and llama-server hangs after "weights 100%"
+  with every process idle. Fix (`HostPlanner.commPort` + Supervisor): `adb forward` that port to
+  rank 0, `adb reverse` it on the other phones. Workers then log "pairwise communicator, rank N".
+- rpc-server serves ONE client at a time: a worker left busy by a dead coordinator makes the next
+  load queue forever. `Supervisor.resetIfBusy` restarts any worker not "Waiting" before planning.
 - Qwen3.5-9B IQ2_XXS on one S22 (layer, 16K q8_0): planned 2984 MB, rpc-server allocated 3047 (KV +
   compute 436: the 248K-vocab compute buffer exceeds `COMPUTE_MB`). Prompt 3.8 tok/s, gen 2.5.
 

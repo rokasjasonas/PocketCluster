@@ -64,6 +64,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         if (!adb.forward(d.serial, statusPort, STATUS_PORT) || !adb.forward(d.serial, rpcPort, RPC_PORT)) {
             log("${d.serial}: adb forward failed"); return null
         }
+        resetIfBusy(d, statusPort)
         repeat(15) {
             val s = status(statusPort)
             if (s != null && s.optString("role") == "worker") {
@@ -90,14 +91,34 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
             val (allowed, possible) = adb.workerCpus(d.serial) ?: return
             if (allowed == possible) return
             log("${d.serial}: worker may only use CPUs $allowed of $possible — restarting it with the app on screen")
-            adb.control(d.serial, "worker-stop"); Thread.sleep(1500)
-            adb.bringAppToFront(d.serial); Thread.sleep(2500)
-            adb.control(d.serial, "worker-start"); Thread.sleep(3000)
-            adb.sendHomeAndSleep(d.serial)
+            restartWorkerInForeground(d)
             if (attempt == 1) adb.workerCpus(d.serial)?.let { (a, p) ->
                 if (a != p) log("${d.serial}: still limited to CPUs $a — unlock the phone (no PIN) so the app can come to the front")
             }
         }
+    }
+
+    /** Worker restart that keeps it on all cores (see [ensureFastCores]). */
+    private fun restartWorkerInForeground(d: Adb.Device) {
+        adb.control(d.serial, "worker-stop"); Thread.sleep(1500)
+        adb.bringAppToFront(d.serial); Thread.sleep(2500)
+        adb.control(d.serial, "worker-start"); Thread.sleep(3000)
+        adb.sendHomeAndSleep(d.serial)
+    }
+
+    /**
+     * Before planning nothing of ours is connected, so a worker should be "Waiting". rpc-server
+     * serves one client at a time: one still busy with a dead coordinator (e.g. blocked in a
+     * tensor-mode comm_init) would make the next load hang behind it, holding its RAM too.
+     */
+    private fun resetIfBusy(d: Adb.Device, statusPort: Int) {
+        repeat(5) {
+            val phase = status(statusPort)?.optString("activityPhase").orEmpty()
+            if (phase.isEmpty() || phase == "Waiting") return
+            Thread.sleep(1000)
+        }
+        log("${d.serial}: worker is still busy from an earlier coordinator — restarting it")
+        restartWorkerInForeground(d)
     }
 
     fun status(port: Int): JSONObject? = runCatching {
@@ -169,6 +190,13 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
             addAll(listOf("-fa", "on", "-ctk", cfg.kv.flag, "-ctv", cfg.kv.flag))
             addAll(hp.args)
             addAll(cfg.extraArgs)
+        }
+        HostPlanner.commPort(hp)?.let { port ->
+            val rank0 = phones.first { it.endpoint == hp.plan.shares.first().device.endpoint }
+            val ok = adb.forward(rank0.serial, port, port) &&
+                phones.filter { it !== rank0 }.all { adb.reverse(it.serial, port, port) }
+            if (!ok) return "could not set up the worker-to-worker tunnel on port $port"
+            log("tensor split: workers reach ${rank0.name} on port $port through adb")
         }
         if (serverLog.exists()) serverLog.renameTo(File(stateDir, "llama-server.log.1"))
         log("starting: " + cmd.joinToString(" "))

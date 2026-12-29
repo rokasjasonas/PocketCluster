@@ -29,7 +29,7 @@ host: the llama.cpp build, and so the RPC protocol, must match). Settings live i
 model=auto          # biggest model in modelsDir that fits the phones plugged in now
 ctx=16384
 kv=q8_0
-split=auto          # tensor with ≥2 phones (they compute every token together), layer with one
+split=auto          # = layer over USB (fastest generation); tensor only helps long prompts here
 apiKeyFile=~/.config/opencode/pocketcluster.key
 hostMb=0            # >0 lets this computer hold layers too (its CPU computes them)
 ```
@@ -47,7 +47,13 @@ hostMb=0            # >0 lets this computer hold layers too (its CPU computes th
 5. llama-server starts with `-ngl 999 --fit off --rpc … --tensor-split …` (layer) or
    `-sm tensor …` (tensor); "Failed to connect" in its log is fatal (it would silently load onto
    fewer devices).
-6. While serving: a phone that is unplugged or silent for 15 s → stop, re-plan without it,
+   In tensor mode the workers also exchange partial sums directly: rank 0 listens on its RPC
+   port + 1000 and the others connect to "127.0.0.1" on that port, which on a phone is itself.
+   The host forwards that port to rank 0 and `adb reverse`s it on every other phone; without
+   that the load hung forever after the weights (rank 0 waiting in accept()).
+6. A worker still busy from an earlier coordinator (rpc-server serves one client at a time) is
+   restarted before planning, so a new load can't queue behind it.
+7. While serving: a phone that is unplugged or silent for 15 s → stop, re-plan without it,
    reload (the phones' tensor cache makes reloads quick). A newly plugged phone → re-plan once the
    server is idle (`autoGrow`).
 
@@ -58,6 +64,13 @@ hostMb=0            # >0 lets this computer hold layers too (its CPU computes th
 | Qwen3.5-9B UD-IQ2_XXS, ctx 16K q8_0 | layer, 1 phone | 78 s | 3.8 tok/s | 2.5 tok/s |
 | Qwen3-0.6B Q8_0, 2 RPC workers on one PC | layer | | 59 tok/s | 11.7 tok/s |
 | same | tensor | | 104 tok/s | 17.2 tok/s |
+
+| Qwen3.5-9B UD-IQ2_M, ctx 16K q8_0, Pixel 4 + S22 | layer | 99 s | 2.2 tok/s | 1.73 tok/s |
+| same | tensor | 73–96 s | 3.8 tok/s | 0.38 tok/s |
+
+Tensor mode loses over adb: it syncs the phones about twice per layer per token, and one adb
+round trip costs 7–16 ms (measured connect + tiny HTTP request through `adb forward`). It would
+need a lower-latency link (phones talking over Wi-Fi/Ethernet directly, or USB networking).
 
 The phone held 3047 MB for a 2984 MB plan (the qwen35 compute buffer is bigger than
 `COMPUTE_MB`); llama-server on the computer used 116 MB.
