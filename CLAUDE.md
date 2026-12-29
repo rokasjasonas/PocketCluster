@@ -10,8 +10,13 @@ phones are workers — see `host/README.md`.
 ## Layout
 - `scripts/build-llama.sh` — cross-compiles llama.cpp (tag pinned in `llama.cpp.version`) with the
   NDK into `app/src/main/jniLibs/<abi>/` (gitignored). Runs automatically as `:app:buildLlama`
-  before `preBuild`; re-runs only when the tag or script changes. Source + build trees live in
+  before `preBuild`; re-runs only when the tag, script or patches change. Source + build trees live in
   `~/.cache/pocketcluster/` (shared by all worktrees, ~3 min per ABI cold).
+- `scripts/llama-patches/*.patch` — applied to a copy `llama.cpp-<tag>-p<hash>` (the clone stays
+  pristine). Today: repack + persistent threadpool inside `ggml-rpc-server` (ported from DistAI):
+  workers now use the ARM repack kernels, prompt reading over RPC ×2 (9B, 2 phones: 4.8 → 9.9
+  tok/s), generation unchanged. Protocol untouched, so host mode's official x64 build still fits.
+  A tag bump must re-port or drop them (see the README there).
 - `core/Cluster.kt` — roles (Idle / Worker / Coordinator), process orchestration, peer selection.
 - `core/Planner.kt` — memory plan + `--tensor-split` (pure, unit-tested in `PlannerTest` /
   `ExactPlannerTest`). `core/Gguf.kt` reads GGUF headers (metadata + tensor sizes from offsets) into

@@ -45,6 +45,8 @@ data class HostPlan(
     /** Layer mode: the app's exact plan. Tensor mode: a plan whose shares carry estimated loads. */
     val plan: Planner.Plan,
     val args: List<String>,
+    /** MB of `output.weight` this computer holds instead of the last phone (see [HostPlanner.outputOnHost]). */
+    val hostOutputMb: Long = 0,
 ) {
     val fits get() = plan.fits
 }
@@ -69,9 +71,19 @@ object HostPlanner {
         mode: SplitMode,
         hostAvailMb: Long = 0,
         hostLimitMb: Long = 0,
+        outputOnHost: Boolean = false,
     ): HostPlan {
         val devs = devices(phones, hostAvailMb, hostLimitMb)
         val opts = Planner.Options(ctx, kv)
+        if (mode != SplitMode.TENSOR || phones.size < 2) {
+            val outMb = outputOnHost(layout, hostAvailMb, hostLimitMb, outputOnHost)
+            if (outMb > 0) {
+                val p = Planner.plan(devs, layout.copy(outputBytes = layout.outputBytes - layout.outputWeightBytes), opts)
+                val args = mutableListOf("-ngl", p.gpuLayers.toString(), "--fit", "off", "-ot", OUTPUT_ON_CPU)
+                if (p.remoteShares.isNotEmpty()) args += listOf("--rpc", p.serverRpcList, "--tensor-split", p.serverTensorSplit)
+                return HostPlan(SplitMode.LAYER, p, args, hostOutputMb = outMb)
+            }
+        }
         if (mode == SplitMode.TENSOR && phones.size >= 2) {
             val p = tensorPlan(devs.filter { !it.isLocal }, layout, opts)
             return HostPlan(SplitMode.TENSOR, p, listOf("-sm", "tensor", "-ngl", "999", "--fit", "off", "--rpc", p.rpcList, "--tensor-split", p.tensorSplit))
@@ -80,6 +92,26 @@ object HostPlanner {
         val args = mutableListOf("-ngl", p.gpuLayers.toString(), "--fit", "off")
         if (p.remoteShares.isNotEmpty()) args += listOf("--rpc", p.serverRpcList, "--tensor-split", p.serverTensorSplit)
         return HostPlan(SplitMode.LAYER, p, args)
+    }
+
+    /**
+     * MB of `output.weight` to keep on this computer, or 0 to leave it on the last phone.
+     *
+     * The output matrix (vocab × embedding, ~0.8 GB for Qwen3.5-9B's 248K vocab) is the single
+     * biggest tensor, and on the last phone it also sends every token's logits (~1 MB) back over
+     * adb, which carries only ~35 MB/s from phone to computer. Here it costs a little of this
+     * computer's RAM and CPU instead. Measured on Pixel 4 + S22, Qwen3.5-9B Q4_K_XL: generation
+     * 1.92–2.05 → 1.98–2.21 tok/s (NAS busy with an emulator, so within noise) and the S22 held
+     * 2871 → 2075 MiB. Ported idea from DistAI ("output layer kept on the coordinator").
+     *
+     * Skipped when the output is tied to the input embedding (nothing separate to move), when
+     * [hostLimitMb] > 0 (the computer is then a device in the plan, and holds the output only if it
+     * gets the last layers), or when this computer would keep less than [HOST_OUTPUT_RESERVE_MB].
+     */
+    fun outputOnHost(layout: ModelLayout, hostAvailMb: Long, hostLimitMb: Long, enabled: Boolean): Long {
+        if (!enabled || hostLimitMb > 0 || layout.outputWeightBytes <= 0) return 0
+        val mb = (layout.outputWeightBytes + MB - 1) / MB
+        return if (hostAvailMb - mb >= HOST_OUTPUT_RESERVE_MB) mb else 0
     }
 
     /**
@@ -118,6 +150,7 @@ object HostPlanner {
     fun describe(hp: HostPlan): String = buildString {
         val p = hp.plan
         appendLine("split: ${hp.mode.flag}   model ${p.modelMb} MB + KV ${p.kvMb} MB   needs ${p.neededMb} MB of ${p.usableMb} MB usable   ${if (p.fits) "FITS" else "DOES NOT FIT"}")
+        if (hp.hostOutputMb > 0) appendLine("  ${"this computer".padEnd(22)} ${hp.hostOutputMb.toString().padStart(6)} MB           output.weight")
         for (s in p.shares) {
             val layers = when {
                 hp.mode == SplitMode.TENSOR -> "a ${"%.0f".format(s.fraction * 100)}% slice of every layer"
@@ -131,4 +164,8 @@ object HostPlanner {
 
     private const val MB = 1024L * 1024
     const val TENSOR_MARGIN = 1.10
+    /** RAM this computer keeps free after taking `output.weight`. */
+    const val HOST_OUTPUT_RESERVE_MB = 1024L
+    /** llama.cpp `--override-tensor`: the output matrix in this computer's RAM. */
+    const val OUTPUT_ON_CPU = "^output\\.weight$=CPU"
 }

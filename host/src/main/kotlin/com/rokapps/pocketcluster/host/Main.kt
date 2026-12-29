@@ -16,6 +16,7 @@ private const val USAGE = """pocketcluster-host — this computer coordinates, U
 Settings (~/.config/pocketcluster/host.properties, or --key value):
   model=auto|<file or name>  ctx=16384  kv=q8_0|f16|q4_0  split=auto|layer|tensor  port=18080
   listen=127.0.0.1  apiKeyFile=<file>  alias=cluster  hostMb=0  threads=4  modelsDir=...
+  outputOnHost=true  (keep the output matrix, ~0.8 GB for a 9B, in this computer's RAM, not a phone's)
   llamaDir=...  emulators=false  autoGrow=true  extraArgs="..."
   prompt=full|slim  (slim: coding-agent requests get a short system prompt and no tools; llama-server
                      then listens on port+1 behind this host)   promptFile=<own system prompt>
@@ -62,7 +63,7 @@ private fun plan(cfg: Config, info: BuildInfo) {
     val models = if (cfg.model == "auto") Models.biggestFirst(Models.scan(cfg.modelsDir))
     else listOfNotNull(Models.resolve(cfg.model, cfg.modelsDir))
     for (m in models) {
-        val hp = HostPlanner.plan(phones, m.layout, cfg.ctx, cfg.kv, cfg.split, Supervisor.memAvailableMb(), cfg.hostMb)
+        val hp = HostPlanner.plan(phones, m.layout, cfg.ctx, cfg.kv, cfg.split, Supervisor.memAvailableMb(), cfg.hostMb, cfg.outputOnHost)
         println("\n${m.name} (${"%.1f".format(m.params / 1e9)}B):")
         print(HostPlanner.describe(hp))
         if (cfg.model == "auto" && hp.fits) { println("\n→ model=auto picks ${m.name}"); return }

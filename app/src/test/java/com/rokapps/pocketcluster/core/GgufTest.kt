@@ -68,6 +68,7 @@ class GgufTest {
             assertEquals(List(4) { 3072L }, l.layerBytes)
             assertEquals(4096L, l.inputBytes)
             assertEquals(4096L + 64, l.outputBytes)
+            assertEquals(4096L, l.outputWeightBytes)
             // 2 KV heads × (32 + 32) head dims
             assertEquals(List(4) { 128L }, l.kvElemsPerToken)
             assertEquals(128L * 1000 * 2, l.kvBytes(1000, 0, KvType.F16))
@@ -80,6 +81,7 @@ class GgufTest {
             tinyModel(f, tied = true)
             val l = ModelLayout.from(Gguf.read(listOf(f)))
             assertEquals(4096L + 64, l.outputBytes)
+            assertEquals(0L, l.outputWeightBytes) // nothing separate to move to the host
             assertEquals(4096L, l.inputBytes)
         } finally { f.delete() }
     }

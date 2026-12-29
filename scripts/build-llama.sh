@@ -30,6 +30,25 @@ if [ ! -d "$SRC" ]; then
   git clone -q --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp "$SRC"
 fi
 
+# Our patches on top of the tag (scripts/llama-patches/*.patch, see the README there). They go into a
+# separate copy named after the patches' hash, so the pristine clone stays reusable and a changed patch
+# never meets a half-patched tree or a stale build.
+PATCHES=("$ROOT"/scripts/llama-patches/*.patch)
+SUFFIX=""
+if [ -e "${PATCHES[0]}" ]; then
+  SUFFIX="-p$(cat "${PATCHES[@]}" | sha256sum | cut -c1-8)"
+  if [ ! -d "$SRC$SUFFIX" ]; then
+    rm -rf "$SRC$SUFFIX.tmp"
+    cp -a "$SRC" "$SRC$SUFFIX.tmp"
+    for p in "${PATCHES[@]}"; do
+      echo "==> patch $(basename "$p")"
+      git -C "$SRC$SUFFIX.tmp" apply "$p"
+    done
+    mv "$SRC$SUFFIX.tmp" "$SRC$SUFFIX"
+  fi
+  SRC="$SRC$SUFFIX"
+fi
+
 STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 
 for ABI in "${ABIS[@]}"; do
@@ -38,7 +57,7 @@ for ABI in "${ABIS[@]}"; do
     x86_64)    TRIPLE=x86_64-linux-android ;;
     *) echo "unsupported ABI $ABI" >&2; exit 1 ;;
   esac
-  BUILD="$CACHE/build-$LLAMA_TAG-$ABI"
+  BUILD="$CACHE/build-$LLAMA_TAG$SUFFIX-$ABI"
   OUT="$ROOT/app/src/main/jniLibs/$ABI"
   echo "==> llama.cpp $LLAMA_TAG for $ABI"
   cmake -S "$SRC" -B "$BUILD" -G Ninja \

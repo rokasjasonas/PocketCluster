@@ -142,6 +142,8 @@ data class ModelLayout(
     val experts: Long = 0,
     val vocabSize: Long = 0,
     val arch: String = "",
+    /** Bytes of `output.weight` alone (part of [outputBytes]); 0 when the output is tied to token_embd. */
+    val outputWeightBytes: Long = 0,
 ) {
     val nLayers get() = layerBytes.size
     val totalBytes get() = layerBytes.sum() + outputBytes + inputBytes
@@ -157,12 +159,13 @@ data class ModelLayout(
             var output = 0L
             var input = 0L
             var tiedOutput = true
+            var outputWeight = 0L
             for ((name, size) in h.tensors) {
                 val m = blk.find(name)
                 when {
                     m != null -> m.groupValues[1].toInt().let { if (it < n) layers[it] += size else output += size }
                     name == "token_embd.weight" -> input += size
-                    name.startsWith("output.") -> { output += size; if (name == "output.weight") tiedOutput = false }
+                    name.startsWith("output.") -> { output += size; if (name == "output.weight") { tiedOutput = false; outputWeight = size } }
                     else -> output += size // output_norm and other small globals go with the output layer
                 }
             }
@@ -186,6 +189,7 @@ data class ModelLayout(
                 experts = h.num("expert_count") ?: 0,
                 vocabSize = h.arrayLen("tokenizer.ggml.tokens") ?: 0,
                 arch = h.arch,
+                outputWeightBytes = outputWeight,
             )
         }
     }

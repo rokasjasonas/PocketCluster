@@ -170,7 +170,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         val hostAvail = memAvailableMb()
         fun planFor(m: LocalModel): HostPlan {
             val mode = if (cfg.split == SplitMode.AUTO && m.name in noTensor) SplitMode.LAYER else cfg.split
-            return HostPlanner.plan(phones, m.layout, cfg.ctx, cfg.kv, mode, hostAvail, cfg.hostMb)
+            return HostPlanner.plan(phones, m.layout, cfg.ctx, cfg.kv, mode, hostAvail, cfg.hostMb, cfg.outputOnHost)
         }
         if (cfg.model != "auto") {
             val m = Models.resolve(cfg.model, cfg.modelsDir) ?: error("model ${cfg.model} not found (looked in ${cfg.modelsDir})")

@@ -59,6 +59,30 @@ class HostTest {
         assertEquals("127.0.0.1:29101", hp.args[hp.args.indexOf("--rpc") + 1])
     }
 
+    @Test fun `outputOnHost keeps output weight on this computer and off the last phone`() {
+        val withOut = layout.copy(outputWeightBytes = 280 * mb)
+        val phones = listOf(phone(0, 4000), phone(1, 4000))
+        val on = HostPlanner.plan(phones, withOut, 16384, KvType.Q8_0, SplitMode.LAYER, hostAvailMb = 8000, outputOnHost = true)
+        val off = HostPlanner.plan(phones, withOut, 16384, KvType.Q8_0, SplitMode.LAYER, hostAvailMb = 8000, outputOnHost = false)
+        assertEquals(280L, on.hostOutputMb)
+        assertEquals(0L, off.hostOutputMb)
+        assertEquals(HostPlanner.OUTPUT_ON_CPU, on.args[on.args.indexOf("-ot") + 1])
+        assertFalse("-ot" in off.args)
+        assertEquals(280L, off.plan.neededMb - on.plan.neededMb)
+        assertTrue(HostPlanner.describe(on).contains("output.weight"))
+    }
+
+    @Test fun `outputOnHost is skipped for tied output, a short host, or hostMb`() {
+        val phones = listOf(phone(0, 4000), phone(1, 4000))
+        assertEquals(0L, HostPlanner.outputOnHost(layout, 8000, 0, true)) // tied: outputWeightBytes = 0
+        val withOut = layout.copy(outputWeightBytes = 280 * mb)
+        assertEquals(0L, HostPlanner.outputOnHost(withOut, 1200, 0, true)) // would leave < 1 GB
+        assertEquals(0L, HostPlanner.outputOnHost(withOut, 8000, 1500, true))
+        val tensor = HostPlanner.plan(phones, withOut, 16384, KvType.Q8_0, SplitMode.TENSOR, hostAvailMb = 8000, outputOnHost = true)
+        assertEquals(SplitMode.TENSOR, tensor.mode)
+        assertEquals(0L, tensor.hostOutputMb)
+    }
+
     @Test fun `one phone that is too small does not fit`() {
         val hp = HostPlanner.plan(listOf(phone(0, 2000)), layout, 16384, KvType.Q8_0, SplitMode.LAYER)
         assertFalse(hp.fits)

@@ -20,6 +20,8 @@ data class Config(
     val alias: String = "cluster",
     /** MB of this computer's RAM that may hold layers; 0 = phones only. */
     val hostMb: Long = 0,
+    /** Keep `output.weight` in this computer's RAM instead of the last phone's (see HostPlanner.outputOnHost). */
+    val outputOnHost: Boolean = true,
     val threads: Int = 4,
     val llamaDir: File? = null,
     /** Use emulators as workers too (testing only: they live in this computer's RAM). */
@@ -65,6 +67,7 @@ data class Config(
                 apiKeyFile = s("apiKeyFile")?.let(::path),
                 alias = s("alias") ?: d.alias,
                 hostMb = s("hostMb")?.toLong() ?: d.hostMb,
+                outputOnHost = s("outputOnHost")?.toBoolean() ?: d.outputOnHost,
                 threads = s("threads")?.toInt() ?: d.threads,
                 llamaDir = s("llamaDir")?.let(::path),
                 emulators = s("emulators")?.toBoolean() ?: d.emulators,
@@ -77,7 +80,7 @@ data class Config(
 
         val KEYS = setOf(
             "model", "modelsDir", "ctx", "kv", "split", "listen", "port", "apiKeyFile", "alias",
-            "hostMb", "threads", "llamaDir", "emulators", "autoGrow", "extraArgs", "prompt", "promptFile",
+            "hostMb", "outputOnHost", "threads", "llamaDir", "emulators", "autoGrow", "extraArgs", "prompt", "promptFile",
         )
     }
 }

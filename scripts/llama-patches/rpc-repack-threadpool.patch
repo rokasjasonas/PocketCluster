@@ -1,0 +1,282 @@
+diff --git a/ggml/src/ggml-rpc/ggml-rpc.cpp b/ggml/src/ggml-rpc/ggml-rpc.cpp
+index 3b110be..fc5bf4c 100644
+--- a/ggml/src/ggml-rpc/ggml-rpc.cpp
++++ b/ggml/src/ggml-rpc/ggml-rpc.cpp
+@@ -1678,6 +1678,8 @@ private:
+     static bool comm_bootstrap_exchange(void * user_data, const void * send_buf, void * recv_buf, size_t size);
+     bool get_cached_file(uint64_t hash, std::vector<uint8_t> & data);
+     ggml_tensor * deserialize_tensor(struct ggml_context * ctx, const rpc_tensor * tensor);
++    void repack_weights(ggml_backend_t backend, ggml_cgraph * graph);
++    void forget_repacked(const void * begin, size_t size);
+     ggml_tensor * deserialize_op(struct ggml_context * ctx, const rpc_tensor & tensor, const rpc_tensor (&srcs)[GGML_MAX_SRC],
+                                  const rpc_tensor * view_srcs = nullptr);
+     bool deserialize_tensors(struct ggml_context * ctx, const rpc_tensor * tensors, uint32_t n_tensors,
+@@ -1712,6 +1714,10 @@ private:
+     // computed graphs cached per backend, keyed by uid
+     std::vector<std::unordered_map<uint64_t, stored_graph>> stored_graphs;
+     std::vector<comm_state> comm_states;
++    // PocketCluster: weights repacked in place for the CPU repack kernels (data pointer -> traits, size)
++    ggml_backend_buffer_t repack_buf = nullptr;
++    std::unordered_map<const void *, std::pair<void *, size_t>> repacked;
++    std::unordered_set<const void *> not_repackable;
+     // SET_TENSOR data is received in chunks through this buffer
+     std::vector<uint8_t> set_tensor_buf;
+     ggml_context_ptr req_ctx;
+@@ -1946,6 +1952,7 @@ bool rpc_server::free_buffer(const rpc_msg_free_buffer_req & request) {
+     for (auto & sgs : stored_graphs) {
+         sgs.clear();
+     }
++    forget_repacked(ggml_backend_buffer_get_base(buffer), ggml_backend_buffer_get_size(buffer));
+     ggml_backend_buffer_free(buffer);
+     buffers.erase(buffer);
+     return true;
+@@ -1959,6 +1966,7 @@ bool rpc_server::buffer_clear(const rpc_msg_buffer_clear_req & request) {
+         LOG_ERROR("[%s] buffer not found\n", __func__);
+         return false;
+     }
++    forget_repacked(ggml_backend_buffer_get_base(buffer), ggml_backend_buffer_get_size(buffer));
+     ggml_backend_buffer_clear(buffer, request.value);
+     return true;
+ }
+@@ -1973,6 +1981,7 @@ bool rpc_server::memset_tensor(const rpc_msg_memset_tensor_req & request) {
+     LOG_DBG2("[%s] tensor: %s, buffer: %p, data: %p, offset: %" PRIu64 ", size: %s, value: %u\n",
+             __func__, rpc_log_format_tensor(tensor).c_str(), (void *) tensor->buffer, tensor->data, request.offset,
+             rpc_log_format_size(request.size).c_str(), request.value);
++    forget_repacked((const char *) tensor->data + request.offset, request.size);
+     ggml_backend_tensor_memset(tensor, request.value, request.offset, request.size);
+     return true;
+ }
+@@ -2121,12 +2130,14 @@ bool rpc_server::set_tensor(socket_ptr sock, uint64_t input_size) {
+         std::ofstream ofs(cache_file, std::ios::binary);
+         ofs.write((const char *)data.data(), size);
+         LOG_INFO("[%s] saved to '%s'\n", __func__, cache_file.string().c_str());
++        forget_repacked((const char *) tensor->data + offset, size);
+         ggml_backend_tensor_set(tensor, data.data(), offset, size);
+         return true;
+     }
+ 
+     // a buffer of the tensor size would be allocated and page faulted for every tensor, which is slow
+     const size_t chunk_size = 16*1024*1024;
++    forget_repacked((const char *) tensor->data + offset, size);
+     if (set_tensor_buf.size() < std::min(size, chunk_size)) {
+         set_tensor_buf.resize(std::min(size, chunk_size));
+     }
+@@ -2163,6 +2174,7 @@ bool rpc_server::set_tensor_2d(const std::vector<uint8_t> & input) {
+             __func__, rpc_log_format_tensor(tensor).c_str(), (void*)tensor->buffer, tensor->data, request.offset,
+             rpc_log_format_size(request.size).c_str(), request.n_copies, request.stride);
+ 
++    forget_repacked((const char *) tensor->data + request.offset, (request.n_copies - 1) * request.stride + request.size);
+     ggml_backend_tensor_set_2d(tensor, data, request.offset, request.size, request.n_copies, request.stride, request.size);
+     return true;
+ }
+@@ -2210,6 +2222,7 @@ bool rpc_server::set_tensor_hash(const rpc_msg_set_tensor_hash_req & request, rp
+     if (!rpc_check_region(__func__, tensor, request.offset, size)) {
+         return false;
+     }
++    forget_repacked((const char *) tensor->data + request.offset, size);
+     ggml_backend_tensor_set(tensor, cached_file.data(), request.offset, size);
+     response.result = 1;
+     return true;
+@@ -2287,6 +2300,7 @@ bool rpc_server::copy_tensor(const rpc_msg_copy_tensor_req & request, rpc_msg_co
+ 
+     LOG_DBG2("[%s] src: %s -> dst: %s\n", __func__, rpc_log_format_tensor(src).c_str(), rpc_log_format_tensor(dst).c_str());
+ 
++    forget_repacked(dst->data, ggml_nbytes(src));
+     response.result = ggml_backend_buffer_copy_tensor(src, dst);
+     return true;
+ }
+@@ -2369,6 +2383,7 @@ bool rpc_server::graph_compute(const std::vector<uint8_t> & input) {
+     }
+     const std::chrono::duration<double, std::milli> deserialize_ms = std::chrono::steady_clock::now() - t_deserialize;
+ 
++    repack_weights(backends[device], graph);
+     ggml_status status = ggml_backend_graph_compute_async(backends[device], graph);
+     GGML_ASSERT(status == GGML_STATUS_SUCCESS && "Unsuccessful graph computations are not supported with RPC");
+     sg.graph = graph;
+@@ -2393,6 +2408,149 @@ bool rpc_server::graph_recompute(const rpc_msg_graph_recompute_req & request) {
+     return true;
+ }
+ 
++// PocketCluster (ported from DistAI's rpc-repack.patch, MIT, github.com/alex8819/DistAi):
++// llama.cpp uses the CPU repack kernels (the CPU_REPACK extra buffer type) only for weights it loads itself.
++// On an rpc-server the weights sit in plain CPU buffers, so every matrix multiplication runs on the generic
++// kernels (prompt 4-5x slower on ARM). Repack each weight in place the first time it shows up as src0 of a
++// matrix multiplication and point the graph's tensor at a CPU_REPACK buffer, so the CPU backend picks the same
++// kernels as a local load. GGML_RPC_REPACK=0 turns it off.
++// The CPU registry is reached through the backend's own device: with GGML_BACKEND_DL this module links only
++// ggml-base, which has no ggml_backend_reg_by_name.
++static ggml_backend_buffer_type_t rpc_cpu_repack_buft(ggml_backend_t backend) {
++    static ggml_backend_buffer_type_t buft = [backend]() -> ggml_backend_buffer_type_t {
++        const char * env = getenv("GGML_RPC_REPACK");
++        if (env != nullptr && strcmp(env, "0") == 0) {
++            return nullptr;
++        }
++        ggml_backend_dev_t dev = ggml_backend_get_device(backend);
++        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
++        if (reg == nullptr) {
++            return nullptr;
++        }
++        auto get_extra = (ggml_backend_dev_get_extra_bufts_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_get_extra_bufts");
++        if (get_extra == nullptr) {
++            return nullptr;
++        }
++        for (ggml_backend_buffer_type_t * b = get_extra(dev); b && *b; ++b) {
++            if (strcmp(ggml_backend_buft_name(*b), "CPU_REPACK") == 0) {
++                return *b;
++            }
++        }
++        return nullptr;
++    }();
++    return buft;
++}
++
++// A write over a repacked weight puts it back in the standard layout. Never happens in normal use (weights are
++// uploaded once, and a reload frees the buffers first); if it does, drop the cached graphs, which point at the
++// repack buffer, so a stale graph fails loudly instead of computing garbage.
++void rpc_server::forget_repacked(const void * begin, size_t size) {
++    const char * b = (const char *) begin;
++    const char * e = b + size;
++    bool erased = false;
++    for (auto it = repacked.begin(); it != repacked.end(); ) {
++        const char * t = (const char *) it->first;
++        if (t < e && t + it->second.second > b) {
++            it = repacked.erase(it);
++            erased = true;
++        } else {
++            ++it;
++        }
++    }
++    for (auto it = not_repackable.begin(); it != not_repackable.end(); ) {
++        const char * t = (const char *) *it;
++        it = t >= b && t < e ? not_repackable.erase(it) : std::next(it);
++    }
++    if (erased) {
++        LOG_ERROR("[%s] a repacked weight was overwritten; cached graphs dropped\n", __func__);
++        for (auto & sgs : stored_graphs) {
++            sgs.clear();
++        }
++    }
++}
++
++void rpc_server::repack_weights(ggml_backend_t backend, ggml_cgraph * graph) {
++    if (ggml_backend_get_device(backend) == nullptr ||
++        ggml_backend_dev_type(ggml_backend_get_device(backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++        return;
++    }
++    ggml_backend_buffer_type_t buft = rpc_cpu_repack_buft(backend);
++    if (buft == nullptr) {
++        return;
++    }
++    if (repack_buf == nullptr) {
++        repack_buf = ggml_backend_buft_alloc_buffer(buft, 64);
++        if (repack_buf == nullptr) {
++            return;
++        }
++    }
++    auto is_weight = [](const ggml_tensor * t) {
++        return t != nullptr && t->op == GGML_OP_NONE && t->view_src == nullptr && t->buffer != nullptr && ggml_is_quantized(t->type);
++    };
++    auto is_matmul_src0 = [](const ggml_tensor * node, int j) {
++        return j == 0 && node->src[1] != nullptr && node->src[1]->type == GGML_TYPE_F32 && node->type == GGML_TYPE_F32 &&
++               ((node->op == GGML_OP_MUL_MAT    && ggml_n_dims(node->src[0]) == 2) ||
++                (node->op == GGML_OP_MUL_MAT_ID && ggml_n_dims(node->src[0]) == 3));
++    };
++    // weights read by any other op (e.g. GET_ROWS on tied embeddings) keep the standard layout
++    for (int i = 0; i < graph->n_nodes; i++) {
++        ggml_tensor * node = graph->nodes[i];
++        for (int j = 0; node != nullptr && j < GGML_MAX_SRC; j++) {
++            ggml_tensor * s = node->src[j];
++            if (!is_weight(s) || is_matmul_src0(node, j)) {
++                continue;
++            }
++            if (repacked.find(s->data) != repacked.end()) {
++                LOG_ERROR("[%s] repacked weight %s is also read by %s: results will be wrong, restart with GGML_RPC_REPACK=0\n",
++                          __func__, s->name, ggml_op_name(node->op));
++            }
++            not_repackable.insert(s->data);
++        }
++    }
++    bool   synced = false;
++    size_t n_new = 0, bytes_new = 0;
++    for (int i = 0; i < graph->n_nodes; i++) {
++        ggml_tensor * node = graph->nodes[i];
++        if (node == nullptr || !is_weight(node->src[0]) || !is_matmul_src0(node, 0)) {
++            continue;
++        }
++        ggml_tensor * s = node->src[0];
++        auto it = repacked.find(s->data);
++        if (it == repacked.end()) {
++            if (not_repackable.count(s->data)) {
++                continue;
++            }
++            void * extra = s->extra;
++            repack_buf->iface.init_tensor(repack_buf, s);  // sets s->extra to the repack traits, nullptr if none fits
++            if (s->extra == nullptr) {
++                s->extra = extra;
++                not_repackable.insert(s->data);
++                continue;
++            }
++            if (!synced) {
++                sync_all_backends();  // a previous graph may still be reading the weight
++                synced = true;
++            }
++            const size_t nbytes = ggml_nbytes(s);
++            std::vector<uint8_t> tmp((const uint8_t *) s->data, (const uint8_t *) s->data + nbytes);
++            repack_buf->iface.set_tensor(repack_buf, s, tmp.data(), 0, nbytes);
++            it = repacked.emplace(s->data, std::make_pair(s->extra, nbytes)).first;
++            n_new++;
++            bytes_new += nbytes;
++        }
++        s->extra  = it->second.first;
++        s->buffer = repack_buf;
++    }
++    if (n_new > 0) {
++        size_t total = 0;
++        for (const auto & r : repacked) {
++            total += r.second.second;
++        }
++        LOG_INFO("[%s] repacked %zu weights (%.1f MiB), %zu in total (%.1f MiB)\n", __func__,
++                 n_new, bytes_new / 1048576.0, repacked.size(), total / 1048576.0);
++    }
++}
++
+ // graph compute is asynchronous; commands that read or write buffer data synchronize first
+ void rpc_server::sync_all_backends() {
+     for (ggml_backend_t backend : backends) {
+@@ -2751,6 +2909,9 @@ rpc_server::~rpc_server() {
+     for (auto buffer : buffers) {
+         ggml_backend_buffer_free(buffer);
+     }
++    if (repack_buf != nullptr) {
++        ggml_backend_buffer_free(repack_buf);
++    }
+ }
+ 
+ template <typename T>
+@@ -2918,6 +3079,26 @@ void ggml_backend_rpc_start_server(const char * endpoint, const char * cache_dir
+             if (ggml_backend_set_n_threads_fn) {
+                 ggml_backend_set_n_threads_fn(backend, n_threads);
+             }
++            // PocketCluster (from DistAI's rpc-threadpool.patch, MIT): a persistent threadpool. Without one every
++            // graph compute (every token) creates and joins its threads, which then start on cold, down-clocked cores.
++            // GGML_RPC_POLL = polling level 0..100 (default 50), GGML_RPC_CPUMASK = hex mask of the cores to pin to,
++            // GGML_RPC_NO_THREADPOOL = keep the old behaviour.
++            auto tp_new = (struct ggml_threadpool * (*)(struct ggml_threadpool_params *)) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
++            auto tp_set = (void (*)(ggml_backend_t, struct ggml_threadpool *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
++            if (tp_new && tp_set && !std::getenv("GGML_RPC_NO_THREADPOOL")) {
++                struct ggml_threadpool_params tpp = ggml_threadpool_params_default((int) n_threads);
++                const char * poll = std::getenv("GGML_RPC_POLL");
++                tpp.poll = poll ? (uint32_t) atoi(poll) : 50;
++                if (const char * mask = std::getenv("GGML_RPC_CPUMASK")) {
++                    unsigned long long m = strtoull(mask, nullptr, 16);
++                    for (int c = 0; c < 64 && c < GGML_MAX_N_THREADS; c++) tpp.cpumask[c] = (m >> c) & 1;
++                    tpp.strict_cpu = true;
++                }
++                if (struct ggml_threadpool * tp = tp_new(&tpp)) {
++                    tp_set(backend, tp);
++                    printf("  threadpool     : %zu threads, poll %u%s\n", n_threads, tpp.poll, tpp.strict_cpu ? ", strict" : "");
++                }
++            }
+         }
+     }
+ 

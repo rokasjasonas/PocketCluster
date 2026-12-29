@@ -32,6 +32,7 @@ kv=q8_0
 split=auto          # = layer over USB (fastest generation); tensor only helps long prompts here
 apiKeyFile=~/.config/opencode/pocketcluster.key
 hostMb=0            # >0 lets this computer hold layers too (its CPU computes them)
+outputOnHost=true   # output.weight (~0.8 GB for a 9B) in this computer's RAM, not the last phone's
 prompt=slim         # coding agents: short system prompt, no tools (see below); default full
 ```
 
