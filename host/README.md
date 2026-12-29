@@ -6,7 +6,7 @@ since the weights live there); the computer keeps only the input embedding, toke
 Requests go to an OpenAI-compatible endpoint on the computer (`http://127.0.0.1:18080/v1`).
 
 ```
-opencode / any OpenAI client ──► llama-server on this computer (:18080)
+opencode / any OpenAI client ──► [prompt=slim proxy :18080 ──►] llama-server on this computer
                                    ── adb forward over USB ──► phone 1 … phone N (rpc-server)
 ```
 
@@ -32,7 +32,27 @@ kv=q8_0
 split=auto          # = layer over USB (fastest generation); tensor only helps long prompts here
 apiKeyFile=~/.config/opencode/pocketcluster.key
 hostMb=0            # >0 lets this computer hold layers too (its CPU computes them)
+prompt=slim         # coding agents: short system prompt, no tools (see below); default full
 ```
+
+## `prompt=slim`: coding agents without the preamble
+
+Coding agents send their whole harness with every request. OpenCode's build agent sent ~19,100
+tokens for "hello" (51-skill list 9.5K, 10 tool definitions 5.1K, rules + base prompt the rest);
+phones read a prompt at ~2 tok/s, so the first word came after 2.6 h. CloudCLI can't pick a
+slimmer OpenCode agent (it only sends `plan` or nothing), so the host does it:
+
+- With `prompt=slim` the host itself listens on `port` and llama-server moves to `127.0.0.1:port+1`.
+  Everything is passed through and streamed (SSE included); a client that disconnects closes the
+  upstream connection, so llama-server cancels the task as it would for a direct client.
+- A `/chat/completions` request that carries `tools`, or a system prompt over 6,000 chars, is an
+  agent harness: its tools and system messages are dropped, and one short system prompt (built in,
+  or `promptFile=`) plus today's date goes first. Earlier tool traffic is reduced to what was said.
+  Everything else (max_tokens, reasoning/thinking, sampling) is untouched. Plain chats pass as-is.
+- Measured with OpenCode 1.18.31 (build agent, the same path CloudCLI uses): 54 KB system prompt
+  + 10 tools → 181 chars, 75 prompt tokens instead of ~19,000; thinking still on.
+- The model can no longer run tools through such a client: it answers in text. At phone speed that
+  is the honest use anyway; `prompt=full` restores the old behaviour.
 
 ## What `up` does
 

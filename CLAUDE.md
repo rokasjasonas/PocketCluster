@@ -128,6 +128,12 @@ phones are workers — see `host/README.md`.
   rank 0, `adb reverse` it on the other phones. Workers then log "pairwise communicator, rank N".
 - rpc-server serves ONE client at a time: a worker left busy by a dead coordinator makes the next
   load queue forever. `Supervisor.resetIfBusy` restarts any worker not "Waiting" before planning.
+- `prompt=slim` (`ApiProxy.kt`, pure rewrite in `Slim`, `SlimTest`): the host listens on `port`,
+  llama-server on 127.0.0.1:`port+1` (`Config.serverPort`; every Supervisor health/slots call must
+  use it). Harness = `tools` present or system text > 6000 chars → tools + system messages dropped,
+  short prompt + date first, `tool` messages dropped and `tool_calls` stripped (templates can't render
+  them without tool definitions). Responses are streamed chunk by chunk with a flush; the upstream
+  `disconnect()` in `finally` is what cancels the llama-server task when the client leaves.
 - Qwen3.5-9B IQ2_XXS on one S22 (layer, 16K q8_0): planned 2984 MB, rpc-server allocated 3047 (KV +
   compute 436: the 248K-vocab compute buffer exceeds `COMPUTE_MB`). Prompt 3.8 tok/s, gen 2.5.
 

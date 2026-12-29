@@ -17,6 +17,8 @@ Settings (~/.config/pocketcluster/host.properties, or --key value):
   model=auto|<file or name>  ctx=16384  kv=q8_0|f16|q4_0  split=auto|layer|tensor  port=18080
   listen=127.0.0.1  apiKeyFile=<file>  alias=cluster  hostMb=0  threads=4  modelsDir=...
   llamaDir=...  emulators=false  autoGrow=true  extraArgs="..."
+  prompt=full|slim  (slim: coding-agent requests get a short system prompt and no tools; llama-server
+                     then listens on port+1 behind this host)   promptFile=<own system prompt>
 """
 
 fun main(args: Array<String>) {
@@ -74,7 +76,7 @@ private fun status() {
     val ago = (System.currentTimeMillis() - o.optLong("since")) / 1000
     println("${o.optString("state").uppercase()}: ${o.optString("note")} (${ago}s ago)")
     println("model ${o.optString("model")}  ctx ${o.optInt("ctx")}  kv ${o.optString("kv")}  split ${o.optString("split")}")
-    println("serving ${o.optString("url")} as \"${o.optString("alias")}\"")
+    println("serving ${o.optString("url")} as \"${o.optString("alias")}\"  prompt ${o.optString("prompt", "full")}")
     print(o.optString("plan"))
     val phones = o.optJSONArray("phones") ?: return
     for (i in 0 until phones.length()) {

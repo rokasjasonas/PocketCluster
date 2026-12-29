@@ -132,6 +132,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
     fun run() {
         Runtime.getRuntime().addShutdownHook(Thread { stopServer(); writeState("stopped", "supervisor exited") })
         killStray()
+        if (cfg.prompt == PromptMode.SLIM) ApiProxy(cfg.listen, cfg.port, cfg.serverPort, ApiProxy.promptText(cfg), ::log).start()
         var failures = 0
         while (true) {
             val reason = runOnce()
@@ -184,7 +185,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         check(bin.canExecute()) { "llama-server not found in $dir — run: pocketcluster-host setup" }
         val cmd = buildList {
             add(bin.path); add("-m"); add(model.file.path)
-            addAll(listOf("--host", cfg.listen, "--port", cfg.port.toString(), "--alias", cfg.alias))
+            addAll(listOf("--host", cfg.serverListen, "--port", cfg.serverPort.toString(), "--alias", cfg.alias))
             cfg.apiKeyFile?.let { addAll(listOf("--api-key-file", it.path)) }
             addAll(listOf("-c", cfg.ctx.toString(), "-np", "1", "-t", cfg.threads.toString()))
             addAll(listOf("-fa", "on", "-ctk", cfg.kv.flag, "-ctv", cfg.kv.flag))
@@ -265,7 +266,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
     private fun apiKey() = cfg.apiKeyFile?.takeIf { it.isFile }?.readLines()?.firstOrNull { it.isNotBlank() }?.trim()
 
     private fun get(path: String, timeoutMs: Int = 2000): Pair<Int, String>? = runCatching {
-        val c = URL("http://127.0.0.1:${cfg.port}$path").openConnection() as HttpURLConnection
+        val c = URL("http://127.0.0.1:${cfg.serverPort}$path").openConnection() as HttpURLConnection
         c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
         apiKey()?.let { c.setRequestProperty("Authorization", "Bearer $it") }
         try { c.responseCode to (if (c.responseCode < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty() } finally { c.disconnect() }
@@ -300,7 +301,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         val o = JSONObject()
             .put("state", state).put("note", note).put("since", System.currentTimeMillis())
             .put("version", info.version).put("llamaTag", info.llamaTag)
-            .put("url", "http://${cfg.listen}:${cfg.port}/v1").put("alias", cfg.alias)
+            .put("url", "http://${cfg.listen}:${cfg.port}/v1").put("alias", cfg.alias).put("prompt", cfg.prompt.name.lowercase())
             .put("ctx", cfg.ctx).put("kv", cfg.kv.flag).put("split", hp?.mode?.flag ?: cfg.split.flag)
             .put("model", model?.name ?: "").put("pid", server?.pid() ?: 0)
             .put("phones", JSONArray(phones.map { JSONObject().put("serial", it.serial).put("name", it.name).put("statusPort", it.statusPort).put("rpcPort", it.rpcPort).put("availMb", it.availMb).put("version", it.version) }))

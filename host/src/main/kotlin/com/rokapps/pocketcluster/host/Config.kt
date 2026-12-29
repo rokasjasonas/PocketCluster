@@ -27,7 +27,15 @@ data class Config(
     /** Restart onto a newly plugged phone once the server is idle. */
     val autoGrow: Boolean = true,
     val extraArgs: List<String> = emptyList(),
+    /** `slim`: agent-harness requests get a short system prompt and no tools (see [PromptMode]). */
+    val prompt: PromptMode = PromptMode.FULL,
+    /** Own system prompt for `prompt=slim`; empty = [Slim.DEFAULT_PROMPT]. */
+    val promptFile: File? = null,
 ) {
+    /** Where llama-server listens: [port] itself, or the next port behind the slim proxy. */
+    val serverPort: Int get() = if (prompt == PromptMode.SLIM) port + 1 else port
+    val serverListen: String get() = if (prompt == PromptMode.SLIM) "127.0.0.1" else listen
+
     fun llamaDir(tag: String) = llamaDir ?: home(".local/share/pocketcluster/llama-$tag")
 
     companion object {
@@ -62,12 +70,14 @@ data class Config(
                 emulators = s("emulators")?.toBoolean() ?: d.emulators,
                 autoGrow = s("autoGrow")?.toBoolean() ?: d.autoGrow,
                 extraArgs = s("extraArgs")?.split(Regex("\\s+"))?.filter { it.isNotEmpty() } ?: d.extraArgs,
+                prompt = s("prompt")?.let(PromptMode::parse) ?: d.prompt,
+                promptFile = s("promptFile")?.let(::path),
             )
         }
 
         val KEYS = setOf(
             "model", "modelsDir", "ctx", "kv", "split", "listen", "port", "apiKeyFile", "alias",
-            "hostMb", "threads", "llamaDir", "emulators", "autoGrow", "extraArgs",
+            "hostMb", "threads", "llamaDir", "emulators", "autoGrow", "extraArgs", "prompt", "promptFile",
         )
     }
 }
