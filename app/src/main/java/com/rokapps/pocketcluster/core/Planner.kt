@@ -233,8 +233,12 @@ object Planner {
 
     private fun ceilMb(bytes: Long) = (bytes + MB - 1) / MB
 
-    /** Was 0.15 until v0.13.1; 10% on the user's request once the phones ran only the worker. */
-    const val SAFETY_FRACTION = 0.10
+    /**
+     * Was 0.15 until v0.13.1, then 10% on the user's request once the phones ran only the worker;
+     * 8% since v0.16.0 (user's request; +~175 MB over a Pixel 4 + S22). The fixed
+     * [WORKER_RESERVE_MB] stays: it is what keeps an overcommitted Pixel from a kernel panic.
+     */
+    const val SAFETY_FRACTION = 0.08
     const val LOCAL_RESERVE_MB = 700L
     const val WORKER_RESERVE_MB = 300L
     const val OVERHEAD_MB = 300L

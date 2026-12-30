@@ -202,9 +202,9 @@ class ExactPlannerTest {
         assertMatchesLlama(with, 28)
     }
 
-    @Test fun `phones keep 10 percent of available RAM plus a fixed reserve`() {
-        assertEquals(4000L * 9 / 10 - Planner.WORKER_RESERVE_MB, Planner.usableMb(4000, false))
-        assertEquals(4000L * 9 / 10 - Planner.LOCAL_RESERVE_MB, Planner.usableMb(4000, true))
+    @Test fun `phones keep 8 percent of available RAM plus a fixed reserve`() {
+        assertEquals(4000L * 92 / 100 - Planner.WORKER_RESERVE_MB, Planner.usableMb(4000, false))
+        assertEquals(4000L * 92 / 100 - Planner.LOCAL_RESERVE_MB, Planner.usableMb(4000, true))
         assertEquals(0L, Planner.usableMb(200, false))
     }
 }
