@@ -85,7 +85,8 @@ slimmer OpenCode agent (it only sends `plan` or nothing), so the host does it:
    meant for phones that are cluster nodes, not someone's daily phone (`squeeze=false`).
    The floor matters: with none, the Pixel's kernel panicked at ~0 MB available, because the
    low-memory killer did not kill the adj-200 process first. Samsung's lmkd ends the pulse early
-   ("Killed"), which is harmless.
+   ("Killed"), which is harmless — but it may also kill the app and its worker, so the squeeze runs
+   first and the worker is (re)started after it.
 7. While serving: a phone that is unplugged or silent for 15 s → stop, re-plan without it,
    reload (the phones' tensor cache makes reloads quick). A newly plugged phone → re-plan once the
    server is idle (`autoGrow`).

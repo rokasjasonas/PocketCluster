@@ -49,6 +49,9 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
 
     /** Makes [d] a worker, forwards its ports and reads its status. Null when it can't be used. */
     fun prepare(d: Adb.Device): Phone? {
+        // Squeeze first: Samsung's low-memory killer may take the app (and its worker) down with the
+        // pulse, and the worker start below brings it back. Squeezing after the start lost the S22.
+        if (cfg.squeeze) runCatching { squeeze.run(d.serial) }.onFailure { log("${d.serial}: squeeze failed: ${it.message}") }
         val st = adb.control(d.serial, "state") ?: run { log("${d.serial}: app did not answer"); return null }
         if (st.optString("role") != "Worker") {
             if (st.optString("server") != "Off") {
@@ -66,7 +69,6 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
             log("${d.serial}: adb forward failed"); return null
         }
         resetIfBusy(d, statusPort)
-        if (cfg.squeeze) runCatching { squeeze.run(d.serial) }.onFailure { log("${d.serial}: squeeze failed: ${it.message}") }
         repeat(15) {
             val s = status(statusPort)
             if (s != null && s.optString("role") == "worker") {

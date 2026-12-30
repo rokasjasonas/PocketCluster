@@ -137,7 +137,8 @@ phones are workers — see `host/README.md`.
   else "Performed: 0"), then `libpcsqueeze.so` (scripts/native/pcsqueeze.c, built by build-llama.sh,
   libc only, so adb runs it straight from the app's lib dir) fills RAM to the floor and exits.
   NEVER pulse without a floor: an adj-200 process is not killed by lmkd and the Pixel 4 kernel-panicked
-  at ~0 MB available. Samsung's lmkd kills the pulse early ("Killed") — harmless.
+  at ~0 MB available. Samsung's lmkd kills the pulse early ("Killed") and can kill the app + worker
+  too, so `prepare()` squeezes BEFORE the worker start (v0.15.0 squeezed after it and lost the S22).
 - Performance boost: app workers are born in top-app (cpu cgroup with schedtune/uclamp boost); an
   rpc-server started from `adb shell` lands in the root/system group and generated 2.0 instead of
   3.0 tok/s (9B, 2 phones). Benchmark workers through the app, never adb-launched ones. Screen on +
