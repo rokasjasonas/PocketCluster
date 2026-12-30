@@ -131,6 +131,17 @@ phones are workers — see `host/README.md`.
   themselves. Rank 0 then blocks in accept() forever and llama-server hangs after "weights 100%"
   with every process idle. Fix (`HostPlanner.commPort` + Supervisor): `adb forward` that port to
   rank 0, `adb reverse` it on the other phones. Workers then log "pairwise communicator, rank N".
+- Squeeze before planning (`Squeeze.kt`, `SqueezeTest`; `squeeze=true`, `squeezeFloorMb=400`):
+  `am kill-all`, `am compact` (Android 13: `compact <name> <uid> full`; 14+: `compact full <pid>` +
+  `compact system`; needs `device_config put activity_manager use_compaction true` and throttles 0,
+  else "Performed: 0"), then `libpcsqueeze.so` (scripts/native/pcsqueeze.c, built by build-llama.sh,
+  libc only, so adb runs it straight from the app's lib dir) fills RAM to the floor and exits.
+  NEVER pulse without a floor: an adj-200 process is not killed by lmkd and the Pixel 4 kernel-panicked
+  at ~0 MB available. Samsung's lmkd kills the pulse early ("Killed") — harmless.
+- Performance boost: app workers are born in top-app (cpu cgroup with schedtune/uclamp boost); an
+  rpc-server started from `adb shell` lands in the root/system group and generated 2.0 instead of
+  3.0 tok/s (9B, 2 phones). Benchmark workers through the app, never adb-launched ones. Screen on +
+  app in front: no gain (2.9). `cmd power set-fixed-performance-mode-enabled true`: worse (2.8).
 - rpc-server serves ONE client at a time: a worker left busy by a dead coordinator makes the next
   load queue forever. `Supervisor.resetIfBusy` restarts any worker not "Waiting" before planning.
 - `prompt=slim` (`ApiProxy.kt`, pure rewrite in `Slim`, `SlimTest`): the host listens on `port`,

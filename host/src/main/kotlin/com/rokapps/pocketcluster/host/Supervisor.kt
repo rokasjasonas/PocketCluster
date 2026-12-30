@@ -23,6 +23,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
     @Volatile private var server: Process? = null
     /** Models llama.cpp refused to split by tensor (architecture not supported): they get layer mode. */
     private val noTensor = HashSet<String>()
+    private val squeeze by lazy { Squeeze(adb, cfg.squeezeFloorMb, ::log) }
 
     fun log(msg: String) = println("${java.time.LocalTime.now().withNano(0)} $msg")
 
@@ -65,6 +66,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
             log("${d.serial}: adb forward failed"); return null
         }
         resetIfBusy(d, statusPort)
+        if (cfg.squeeze) runCatching { squeeze.run(d.serial) }.onFailure { log("${d.serial}: squeeze failed: ${it.message}") }
         repeat(15) {
             val s = status(statusPort)
             if (s != null && s.optString("role") == "worker") {

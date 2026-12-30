@@ -27,6 +27,7 @@ val buildLlama by tasks.registering(Exec::class) {
     inputs.file(root.file("llama.cpp.version"))
     inputs.file(root.file("scripts/build-llama.sh"))
     inputs.dir(root.dir("scripts/llama-patches"))
+    inputs.dir(root.dir("scripts/native"))
     outputs.dir(layout.projectDirectory.dir("src/main/jniLibs"))
     outputs.cacheIf { false }
     workingDir = root.asFile

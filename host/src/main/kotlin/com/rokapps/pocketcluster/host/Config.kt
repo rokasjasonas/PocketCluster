@@ -22,6 +22,10 @@ data class Config(
     val hostMb: Long = 0,
     /** Keep `output.weight` in this computer's RAM instead of the last phone's (see HostPlanner.outputOnHost). */
     val outputOnHost: Boolean = true,
+    /** Before planning, free RAM on each phone: close cached apps, compact idle ones, one pressure pulse ([Squeeze]). */
+    val squeeze: Boolean = true,
+    /** The pulse never takes a phone below this much available RAM (measured safe on a Pixel 4: 199 MB). */
+    val squeezeFloorMb: Long = 400,
     val threads: Int = 4,
     val llamaDir: File? = null,
     /** Use emulators as workers too (testing only: they live in this computer's RAM). */
@@ -68,6 +72,8 @@ data class Config(
                 alias = s("alias") ?: d.alias,
                 hostMb = s("hostMb")?.toLong() ?: d.hostMb,
                 outputOnHost = s("outputOnHost")?.toBoolean() ?: d.outputOnHost,
+                squeeze = s("squeeze")?.toBoolean() ?: d.squeeze,
+                squeezeFloorMb = s("squeezeFloorMb")?.toLong() ?: d.squeezeFloorMb,
                 threads = s("threads")?.toInt() ?: d.threads,
                 llamaDir = s("llamaDir")?.let(::path),
                 emulators = s("emulators")?.toBoolean() ?: d.emulators,
@@ -80,7 +86,7 @@ data class Config(
 
         val KEYS = setOf(
             "model", "modelsDir", "ctx", "kv", "split", "listen", "port", "apiKeyFile", "alias",
-            "hostMb", "outputOnHost", "threads", "llamaDir", "emulators", "autoGrow", "extraArgs", "prompt", "promptFile",
+            "hostMb", "outputOnHost", "squeeze", "squeezeFloorMb", "threads", "llamaDir", "emulators", "autoGrow", "extraArgs", "prompt", "promptFile",
         )
     }
 }

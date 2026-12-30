@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compiles llama.cpp's llama-server and ggml-rpc-server for Android and drops them,
+# Cross-compiles llama.cpp's llama-server and ggml-rpc-server (+ scripts/native/pcsqueeze.c) for Android and drops them,
 # with every shared library they need, into app/src/main/jniLibs/<abi>/.
 #
 # Why jniLibs: apps targeting API 29+ may not exec() files they wrote themselves (W^X).
@@ -82,6 +82,10 @@ for ABI in "${ABIS[@]}"; do
   find "$BUILD/bin" -maxdepth 1 -name 'lib*.so' \( ! -name '*-impl.so' -o -name 'libllama-server-impl.so' \) \
     -exec cp {} "$OUT/" \;
   cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$TRIPLE/libc++_shared.so" "$OUT/"
+  # pcsqueeze: the host's memory pulse before a load (plain C, libc only, so adb can run it from the
+  # app's lib dir without LD_LIBRARY_PATH).
+  "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/${TRIPLE}28-clang" -O2 -Wall -o "$OUT/libpcsqueeze.so" \
+    "$ROOT/scripts/native/pcsqueeze.c"
   "$STRIP" --strip-unneeded "$OUT"/*.so
   echo "    $(ls "$OUT" | wc -l) files, $(du -sh --apparent-size "$OUT" | cut -f1) in $OUT"
 done

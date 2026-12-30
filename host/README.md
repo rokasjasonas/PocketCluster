@@ -33,6 +33,8 @@ split=auto          # = layer over USB (fastest generation); tensor only helps l
 apiKeyFile=~/.config/opencode/pocketcluster.key
 hostMb=0            # >0 lets this computer hold layers too (its CPU computes them)
 outputOnHost=true   # output.weight (~0.8 GB for a 9B) in this computer's RAM, not the last phone's
+squeeze=true        # free RAM on each phone before planning (closes background apps, see below)
+squeezeFloorMb=400  # the memory pulse never takes a phone below this much available RAM
 prompt=slim         # coding agents: short system prompt, no tools (see below); default full
 ```
 
@@ -74,6 +76,16 @@ slimmer OpenCode agent (it only sends `plan` or nothing), so the host does it:
    that the load hung forever after the weights (rank 0 waiting in accept()).
 6. A worker still busy from an earlier coordinator (rpc-server serves one client at a time) is
    restarted before planning, so a new load can't queue behind it.
+   **Squeeze** (`squeeze=true`): then, on each phone, `am kill-all`, `am compact … full` on every app
+   process over 15 MB (compaction is switched on and its throttles off with `device_config`; Android
+   13 takes `compact <name> <uid> full`, 14+ `compact full <pid>` plus `compact system`), and one
+   pressure pulse with the app's `libpcsqueeze.so`: fill RAM to `squeezeFloorMb`, let go. Android
+   closes cached apps and moves idle memory into zram on the way down, and that stays free.
+   Pixel 4 after a reboot: MemAvailable 2966 → 4176 MB. It closes the phone's background apps:
+   meant for phones that are cluster nodes, not someone's daily phone (`squeeze=false`).
+   The floor matters: with none, the Pixel's kernel panicked at ~0 MB available, because the
+   low-memory killer did not kill the adj-200 process first. Samsung's lmkd ends the pulse early
+   ("Killed"), which is harmless.
 7. While serving: a phone that is unplugged or silent for 15 s → stop, re-plan without it,
    reload (the phones' tensor cache makes reloads quick). A newly plugged phone → re-plan once the
    server is idle (`autoGrow`).

@@ -17,6 +17,7 @@ Settings (~/.config/pocketcluster/host.properties, or --key value):
   model=auto|<file or name>  ctx=16384  kv=q8_0|f16|q4_0  split=auto|layer|tensor  port=18080
   listen=127.0.0.1  apiKeyFile=<file>  alias=cluster  hostMb=0  threads=4  modelsDir=...
   outputOnHost=true  (keep the output matrix, ~0.8 GB for a 9B, in this computer's RAM, not a phone's)
+  squeeze=true  squeezeFloorMb=400  (before planning: close background apps, compact, one memory pulse)
   llamaDir=...  emulators=false  autoGrow=true  extraArgs="..."
   prompt=full|slim  (slim: coding-agent requests get a short system prompt and no tools; llama-server
                      then listens on port+1 behind this host)   promptFile=<own system prompt>
