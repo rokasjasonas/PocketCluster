@@ -18,7 +18,8 @@ label and no `--quick` (only the missing questions are asked).
 - **Through the cluster, with thinking on.** Quality depends on the file and the settings, but a
   broken RPC split, a bad patch or a too-small KV type only shows when the cluster computes it. So the
   questions go through the same API OpenCode uses, at Qwen's thinking-mode sampling
-  (temp 0.6, top-p 0.95, top-k 20, seed 1), with 6144 tokens for thinking + answer. A reply cut off
+  (temp 0.6, top-p 0.95, top-k 20, seed 1), with 16384 tokens for thinking + answer (6144 before
+  v0.17.0: the 9B ran out on 5 of its first 12 questions, so the score measured the budget). A reply cut off
   by that limit counts as wrong and is listed ("cut off"): that is a real failure for a user too.
 - **Few, fixed, graded questions.** At 3 tok/s a thinking answer takes 3–10 minutes, so a big
   benchmark is out. tinyBenchmarks (Polo et al. 2024, arXiv 2402.14992) showed that ~100 well-chosen

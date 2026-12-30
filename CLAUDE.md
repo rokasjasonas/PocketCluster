@@ -148,6 +148,15 @@ phones are workers — see `host/README.md`.
   generation requests wait (503 after `guardWaitS`). `Config.proxied` = slim OR guard, so with the
   default config llama-server is on port+1. `ChargeLimit`: Samsung `protect_battery` 0 → 1 from
   adb; Pixels can't (root-only sysfs). 2000-token run: phones 22 → 31 °C, thermal 0, no slowdown.
+- Qwen4 (`qwen4exp`): every quant = trunk + 11.5 GB engram `per_layer_token_embd` (second split
+  file). It is LLM_TENSOR_LAYER_INPUT, so `ModelLayout.from` counts it as input (host CPU, mmapped);
+  before v0.17.0 it fell into "output" and landed on the last phone. `plan --assume <MB,…>` dry-runs
+  plans without touching phones. Phones need 20.6 GB for UD-IQ4_NL (block 40 = the MTP layer, a full
+  MoE block, counted like any layer).
+- Samsung `protect_battery`: One UI 7 = 0/1; One UI 8 = mode (3 basic default); 1 = hold at 80 %.
+- USB in the container: after a NAS reboot or a replug onto another bus, `/dev/bus/usb/<bus>/<dev>`
+  must be created inside cloudcli (`mknod -m 0666 … c 189 <(bus-1)*128+dev-1>`), then `adb kill-server`.
+  2026-12-30 the NAS rebooted with new buses 5/6; nothing in the container (hostd, evals) survives it.
 - EVERY model / quant / math-setting change: `scripts/eval/speed.py` + `smart.py` (`--quick` for
   settings, full for models), log in `scripts/eval/RESULTS.md`. Don't re-pick `data/*.jsonl`.
 - rpc-server serves ONE client at a time: a worker left busy by a dead coordinator makes the next

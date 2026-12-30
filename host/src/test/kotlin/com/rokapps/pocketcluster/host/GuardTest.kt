@@ -38,15 +38,16 @@ class GuardTest {
         assertNull(g.holding)
     }
 
-    @Test fun lowBatteryHoldsOnlyWhenNotCharging() {
+    @Test fun lowBatteryGoesByLevelBecauseTheChargingFlagFlickers() {
         val g = Guard(lowPct = 15, resumePct = 25)
-        g.update(listOf(r("Pixel", 30.0, pct = 12, charging = true)))
+        g.update(listOf(r("Pixel", 30.0, pct = 16, charging = false)))
         assertNull(g.holding)
-        g.update(listOf(r("Pixel", 30.0, pct = 12, charging = false)))
-        assertEquals("Pixel battery 12% and not charging", g.holding)
-        g.update(listOf(r("Pixel", 30.0, pct = 20, charging = false)))
-        assertNotNull(g.holding)
+        g.update(listOf(r("Pixel", 30.0, pct = 12, charging = true)))
+        assertEquals("Pixel battery 12%", g.holding)
+        // A "charging" blip doesn't release it; only the level does.
         g.update(listOf(r("Pixel", 30.0, pct = 20, charging = true)))
+        assertNotNull(g.holding)
+        g.update(listOf(r("Pixel", 30.0, pct = 25, charging = false)))
         assertNull(g.holding)
     }
 
@@ -67,7 +68,16 @@ class GuardTest {
         assertEquals(ChargeLimit.Result.ENABLED, ChargeLimit.decide("0") { put++ })
         assertEquals(ChargeLimit.Result.ALREADY_ON, ChargeLimit.decide("1") { put++ })
         assertEquals(ChargeLimit.Result.UNSUPPORTED, ChargeLimit.decide("null") { put++ })
-        assertEquals(1, put)
+        // One UI 8: 3 = "basic" (100 %, recharge at 95) is the default mode; it becomes 1 (80 %).
+        assertEquals(ChargeLimit.Result.ENABLED, ChargeLimit.decide("3") { put++ })
+        assertEquals(2, put)
+    }
+
+    @Test fun assumedPhonesForDryRunPlans() {
+        val p = assumedPhones("3700, 9000")
+        assertEquals(listOf(3700L, 9000L), p.map { it.availMb })
+        assertEquals(2, p.map { it.endpoint }.toSet().size)
+        assertTrue(runCatching { assumedPhones("3700,lots") }.isFailure)
     }
 
     @Test fun configDefaultsAndProxyPort() {

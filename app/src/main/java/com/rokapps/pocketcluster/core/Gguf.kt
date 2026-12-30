@@ -164,7 +164,10 @@ data class ModelLayout(
                 val m = blk.find(name)
                 when {
                     m != null -> m.groupValues[1].toInt().let { if (it < n) layers[it] += size else output += size }
-                    name == "token_embd.weight" -> input += size
+                    // Qwen4's 11.5 GB "engram" (per-layer n-gram table) is an input-layer lookup
+                    // (LLM_TENSOR_LAYER_INPUT, GET_ROWS): llama.cpp keeps it with token_embd on the
+                    // coordinator's CPU, so it must not count against any worker.
+                    name == "token_embd.weight" || name == "per_layer_token_embd.weight" -> input += size
                     name.startsWith("output.") -> { output += size; if (name == "output.weight") { tiedOutput = false; outputWeight = size } }
                     else -> output += size // output_norm and other small globals go with the output layer
                 }

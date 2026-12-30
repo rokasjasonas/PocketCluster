@@ -183,7 +183,9 @@ def main():
     ap.add_argument("--temp", type=float, default=0.6)
     ap.add_argument("--top-p", type=float, default=0.95)
     ap.add_argument("--top-k", type=int, default=20)
-    ap.add_argument("--max-tokens", type=int, default=6144, help="thinking + answer; cut-off answers count as wrong")
+    # 6144 until v0.17.0: 9B IQ4_NL hit it on 5 of its first 12 questions (every wrong answer was a
+    # cut-off, every finished one right), so it measured the budget, not the model.
+    ap.add_argument("--max-tokens", type=int, default=16384, help="thinking + answer; cut-off answers count as wrong")
     ap.add_argument("--battery-floor", type=int, default=30, help="pause when a phone is at this %% (0 = off)")
     ap.add_argument("--battery-resume", type=int, default=80, help="continue once it is back at this %%")
     ap.add_argument("--summary", nargs="*", help="print the score table of these result files and exit")

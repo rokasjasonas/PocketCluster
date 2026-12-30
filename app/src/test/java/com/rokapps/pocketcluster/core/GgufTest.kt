@@ -103,4 +103,35 @@ class GgufTest {
         assertEquals(data + tok, l.totalBytes)
         assertTrue(data in f.length() - 8_000_000..f.length())
     }
+
+    @Test fun `Qwen4 engram counts as input, not as the last phone's output layer`() {
+        val h = Gguf.Header(
+            mapOf("general.architecture" to "qwen4exp", "qwen4exp.block_count" to 2L),
+            mapOf(
+                "token_embd.weight" to 1000L, "per_layer_token_embd.weight" to 11_520_000L,
+                "blk.0.attn_q.weight" to 300L, "blk.1.attn_q.weight" to 300L,
+                "output.weight" to 900L, "output_norm.weight" to 10L,
+            ),
+        )
+        val l = ModelLayout.from(h)
+        assertEquals(1000L + 11_520_000L, l.inputBytes)
+        assertEquals(910L, l.outputBytes)
+        assertEquals(listOf(300L, 300L), l.layerBytes)
+    }
+
+    /** Runs against the real split Qwen4 when QWEN4_TEST_DIR holds both UD-IQ4_NL parts. */
+    @Test fun `real Qwen4 35B-A3B split with engram`() {
+        val dir = System.getenv("QWEN4_TEST_DIR")
+        assumeTrue(dir != null && File(dir).isDirectory)
+        val parts = File(dir!!).listFiles { f -> f.name.matches(Regex(".*-0000[12]-of-00002\\.gguf")) }!!.sortedBy { it.name }
+        assumeTrue(parts.size == 2)
+        val h = Gguf.read(parts)
+        val l = ModelLayout.from(h)
+        assertEquals("qwen4exp", l.arch)
+        assertEquals(41, l.nLayers)
+        val engram = h.tensors.getValue("per_layer_token_embd.weight")
+        assertTrue(engram > 11_000_000_000L)
+        assertTrue(l.inputBytes >= engram)
+        assertTrue(l.outputBytes < 2_000_000_000L)
+    }
 }

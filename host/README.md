@@ -38,7 +38,7 @@ squeezeFloorMb=400  # the memory pulse never takes a phone below this much avail
 prompt=slim         # coding agents: short system prompt, no tools (see below); default full
 guard=true          # new requests wait while a phone is hot or nearly flat (see "While serving")
 guardHotC=43        # battery °C that holds new requests; all phones must fall to guardResumeC=39
-guardLowPct=15      # a phone not charging at this battery % holds until it is back at +10
+guardLowPct=15      # a phone at this battery % holds until it is back at +10 (level only)
 guardWaitS=900      # a held request gets HTTP 503 after this long
 chargeLimit=true    # switch on the phone's own battery protection where adb can (Samsung)
 ```
@@ -95,20 +95,34 @@ slimmer OpenCode agent (it only sends `plan` or nothing), so the host does it:
    **Charge limit** (`chargeLimit=true`): cluster phones sit on USB at 100 % for weeks, warm, which
    wears lithium cells fastest. Samsung's "Protect battery" is writable from adb
    (`settings put global protect_battery 1`; a full S22 went from "full" to "not charging" on USB
-   power). Other phones are reported once ("no charge limit adb can switch on"): Pixels keep theirs
+   power; on One UI 8 the setting is a mode, default 3 = "basic" 100 %/95 %, and 1 still holds at
+   80 %, so any other mode is set to 1). Other phones are reported once ("no charge limit adb can switch on"): Pixels keep theirs
    in root-only sysfs; set it in the phone's battery settings if it has one.
 7. While serving: a phone that is unplugged or silent for 15 s → stop, re-plan without it,
    reload (the phones' tensor cache makes reloads quick). A newly plugged phone → re-plan once the
    server is idle (`autoGrow`).
    **Guard** (`guard=true`): every 3 s the host reads each phone's battery %, charging, battery
    temperature and Android's thermal status from its `/status`. While a phone is at `guardHotC` or
-   thermal status 3 (severe), or not charging at `guardLowPct`, NEW generation requests wait at the
+   thermal status 3 (severe), or at `guardLowPct` battery (level only: under load on a 500 mA port
+   the charging flag flickers while the level falls), NEW generation requests wait at the
    host's proxy (`/health`, `/slots`, `/models` never wait); the running one finishes. They go on
    when every phone is at `guardResumeC` and below thermal status 2, and with battery to spare, or
    get HTTP 503 after `guardWaitS`. The proxy therefore runs whenever `guard=true`, also with
    `prompt=full`. Measured 2026-12-30: 2000 generated tokens (11 min) took both phones from ~22 to
    ~31 °C at thermal status 0 and 3.01 tok/s start to end, so in a cool room the guard is a safety
    net, not a brake. `pocketcluster-host status` shows each phone's battery, temperature and thermal status.
+
+## Will a model fit phones I don't have yet?
+
+`pocketcluster-host plan --assume 4079,5096,5302,13000 --model <file>` plans for phones with that
+much RAM available (MB each, what a squeeze leaves; roughly 0.6 × total RAM for a stripped phone)
+without touching any phone. Qwen4-35B-A3B UD-IQ4_NL: phones need 20.6 GB (its 11.5 GB engram stays
+on this computer, see below); Pixel 4 + S22 + S22+ give 12.4 GB; adding a 16 GB Red Magic gives 24.1.
+
+Qwen4 models are two files: the trunk and the "engram" (`per_layer_token_embd`, a per-layer n-gram
+lookup table, 11.5 GB at IQ4_NL). llama.cpp treats it as an input-layer tensor (GET_ROWS), so it stays
+with the token embedding on this computer (mmapped: only the rows a token touches are read), and the
+planner counts it as input, never against a phone.
 
 ## Measuring a change
 

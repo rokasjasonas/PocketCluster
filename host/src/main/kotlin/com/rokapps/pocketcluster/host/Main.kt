@@ -10,6 +10,9 @@ private const val USAGE = """pocketcluster-host — this computer coordinates, U
   pocketcluster-host setup            download llama.cpp (same build as the phones) for this computer
   pocketcluster-host up [--k v ...]   switch USB phones to Worker, load the model, serve, keep it alive
   pocketcluster-host plan [--k v ...] show what would be loaded where (phones are switched to Worker)
+  pocketcluster-host plan --assume 3700,3950,9000 [--model ...]
+                                      dry run for phones you don't have (MB available each after a
+                                      squeeze); touches no phone
   pocketcluster-host models           models in the models folder, biggest first
   pocketcluster-host status           what the running supervisor is doing
 
@@ -29,13 +32,15 @@ fun main(args: Array<String>) {
     // The JVM picks ASCII under a POSIX locale (containers, systemd): "·", "—", "°" became "?".
     System.setOut(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true, "UTF-8"))
     val cmd = args.firstOrNull() ?: run { print(USAGE); exitProcess(1) }
-    val flags = parseFlags(args.drop(1))
+    val allFlags = parseFlags(args.drop(1))
+    val assume = allFlags["assume"]
+    val flags = allFlags - "assume"
     val cfg = runCatching { Config.load(flags) }.getOrElse { System.err.println(it.message); exitProcess(2) }
     val info = BuildInfo.load()
     when (cmd) {
         "setup" -> setup(cfg, info)
         "up" -> Supervisor(cfg, info = info).run()
-        "plan" -> plan(cfg, info)
+        "plan" -> plan(cfg, info, assume)
         "models" -> Models.biggestFirst(Models.scan(cfg.modelsDir)).forEach {
             println("%-48s %6.1fB params  %6d MB  %s, %d layers".format(it.name, it.params / 1e9, it.layout.totalBytes / (1 shl 20), it.layout.arch, it.layout.nLayers))
         }
@@ -43,6 +48,12 @@ fun main(args: Array<String>) {
         "version", "--version" -> println("pocketcluster-host ${info.version} (llama.cpp ${info.llamaTag})")
         else -> { print(USAGE); exitProcess(1) }
     }
+}
+
+/** Phones that aren't plugged in, for `plan --assume`: MB available on each (what a squeeze leaves). */
+fun assumedPhones(spec: String): List<Phone> = spec.split(',').map { it.trim() }.filter { it.isNotEmpty() }.mapIndexed { i, v ->
+    val mb = requireNotNull(v.toLongOrNull()) { "--assume takes MB per phone, like 3700,3950,9000 (got $v)" }
+    Phone("assumed-$i", "phone ${i + 1} ($mb MB free)", 0, 30000 + i, mb, 0, "")
 }
 
 fun parseFlags(a: List<String>): Map<String, String> {
@@ -58,9 +69,11 @@ fun parseFlags(a: List<String>): Map<String, String> {
     return out
 }
 
-private fun plan(cfg: Config, info: BuildInfo) {
-    val s = Supervisor(cfg, info = info)
-    val phones = s.candidates().mapNotNull(s::prepare)
+private fun plan(cfg: Config, info: BuildInfo, assume: String? = null) {
+    val phones = if (assume != null) assumedPhones(assume) else {
+        val s = Supervisor(cfg, info = info)
+        s.candidates().mapNotNull(s::prepare)
+    }
     if (phones.isEmpty()) { println("No USB phone with PocketCluster found (adb devices)."); return }
     phones.forEach { println("phone ${it.name}: ${it.availMb} MB available, app ${it.version}, rpc ${it.endpoint}") }
     val models = if (cfg.model == "auto") Models.biggestFirst(Models.scan(cfg.modelsDir))

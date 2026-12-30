@@ -42,7 +42,7 @@ data class Config(
     /** Battery temperature (°C) at which new requests wait, and the one every phone must fall to. */
     val guardHotC: Double = 43.0,
     val guardResumeC: Double = 39.0,
-    /** A phone not charging at or below this battery % holds new requests until it is back at +10. */
+    /** A phone at or below this battery % holds new requests until it is back at +10 (level only: see [Guard]). */
     val guardLowPct: Int = 15,
     /** Longest a request waits for the phones to cool before it gets HTTP 503. */
     val guardWaitS: Int = 900,

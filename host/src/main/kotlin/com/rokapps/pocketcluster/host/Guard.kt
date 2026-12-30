@@ -48,15 +48,17 @@ class Guard(
             val cooled = (t.isNaN() || t <= resumeC) && r.thermal < THERMAL_MODERATE
             if (overheated) hot += r.name else if (cooled) hot -= r.name
 
-            val low = r.pct in 0..lowPct && !r.charging
-            val recovered = r.pct < 0 || r.pct >= resumePct || r.charging
+            // Level only: on a 500 mA USB 2 port under load the charging flag flickers (CHARGING and
+            // NOT_CHARGING alternate) while the level falls, so it can't tell a draining phone apart.
+            val low = r.pct in 0..lowPct
+            val recovered = r.pct < 0 || r.pct >= resumePct
             if (low) flat += r.name else if (recovered) flat -= r.name
         }
         val names = readings.map { it.name }.toSet()
         hot.retainAll(names); flat.retainAll(names)
         val byName = readings.associateBy { it.name }
         val parts = hot.sorted().map { n -> byName[n]?.let { "${n} ${label(it)}" } ?: n } +
-            flat.sorted().map { n -> byName[n]?.let { "${n} battery ${it.pct}% and not charging" } ?: n }
+            flat.sorted().map { n -> byName[n]?.let { "${n} battery ${it.pct}%" } ?: n }
         val next = parts.takeIf { it.isNotEmpty() }?.joinToString("; ")
         val wasHolding = reason != null
         reason = next
@@ -88,8 +90,9 @@ class Guard(
  * Stops charging at a level that spares the battery, on phones whose own setting adb may switch.
  *
  * Phones in a cluster sit on USB at 100 % for weeks, warm: the worst case for a lithium cell.
- * Samsung's "Protect battery" (`settings global protect_battery`) is writable from adb: switching
- * it on changed a full Galaxy S22 from "full" to "not charging" while staying on USB power. Pixels
+ * Samsung's "Protect battery" (`settings global protect_battery`) is writable from adb: mode 1 holds
+ * at 80 % (`battery_protection_threshold`); a full S22 (One UI 7) and S22+ (One UI 8) both went from
+ * "full" to "not charging" while staying on USB power. Pixels
  * (Android 13) keep their charge limit in root-only sysfs, so they are only reported.
  */
 object ChargeLimit {
@@ -100,10 +103,15 @@ object ChargeLimit {
         return decide(cur) { adb.shell(serial, "settings put global protect_battery 1") }
     }
 
-    /** [current] is the setting as `settings get` prints it ("null" when the phone has no such setting). */
-    fun decide(current: String, enable: () -> Unit): Result = when (current) {
-        "1" -> Result.ALREADY_ON
-        "0" -> { enable(); Result.ENABLED }
+    /**
+     * [current] is the setting as `settings get` prints it ("null" when the phone has no such setting).
+     * One UI 7 (Android 15) has 0 = off / 1 = on (holds at 80 %); One UI 8 (Android 16) made it a mode
+     * where 3 = "basic" (charge to 100 %, recharge at 95 %) is the default and 1 still holds at 80 %:
+     * a Galaxy S22+ at 100 % on mode 3 went to "not charging" after `put 1`. Any other mode → 1.
+     */
+    fun decide(current: String, enable: () -> Unit): Result = when {
+        current == "1" -> Result.ALREADY_ON
+        current.toIntOrNull() != null -> { enable(); Result.ENABLED }
         else -> Result.UNSUPPORTED
     }
 }
