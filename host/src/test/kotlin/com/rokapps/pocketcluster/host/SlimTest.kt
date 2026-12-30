@@ -66,7 +66,8 @@ class SlimTest {
         assertEquals(PromptMode.SLIM, c.prompt)
         assertEquals(18081, c.serverPort)
         assertEquals("127.0.0.1", c.serverListen)
-        val full = Config.load(mapOf("prompt" to "full", "listen" to "0.0.0.0"), f)
+        // Only with the guard off as well does nothing sit in front of llama-server.
+        val full = Config.load(mapOf("prompt" to "full", "guard" to "false", "listen" to "0.0.0.0"), f)
         assertEquals(18080, full.serverPort)
         assertEquals("0.0.0.0", full.serverListen)
         assertTrue(runCatching { Config.load(mapOf("prompt" to "tiny"), f) }.isFailure)
@@ -115,5 +116,30 @@ class SlimTest {
             assertEquals(503, c.responseCode)
             assertTrue(c.errorStream.readBytes().toString(Charsets.UTF_8).contains("not up yet"))
         } finally { proxy.stop() }
+    }
+
+    @Test fun `guard holds generation requests, lets health through, refuses after the wait`() {
+        val up = freePort(); val front = freePort()
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", up), 8).apply {
+            listOf("/v1/chat/completions", "/health").forEach { path ->
+                createContext(path) { ex -> ex.requestBody.readBytes(); val b = "{}".toByteArray(); ex.sendResponseHeaders(200, b.size.toLong()); ex.responseBody.use { it.write(b) } }
+            }
+            start()
+        }
+        val hold = AtomicReference<String?>("S22 44.0°C")
+        val proxy = ApiProxy("127.0.0.1", front, up, "x", {}, slim = false, gate = { hold.get() }, maxWaitS = 1).apply { start() }
+        fun post(): HttpURLConnection = (URL("http://127.0.0.1:$front/v1/chat/completions").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; doOutput = true; outputStream.use { it.write("{}".toByteArray()) }
+        }
+        try {
+            assertEquals(200, (URL("http://127.0.0.1:$front/health").openConnection() as HttpURLConnection).responseCode)
+            val refused = post()
+            assertEquals(503, refused.responseCode)
+            assertTrue(refused.errorStream.readBytes().toString(Charsets.UTF_8).contains("S22 44.0°C"))
+            // Released while waiting: the request goes through.
+            Thread { Thread.sleep(500); hold.set(null) }.start()
+            hold.set("S22 44.0°C")
+            assertEquals(200, post().responseCode)
+        } finally { proxy.stop(); upstream.stop(0) }
     }
 }

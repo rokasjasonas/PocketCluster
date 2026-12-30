@@ -1,0 +1,83 @@
+package com.rokapps.pocketcluster.host
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class GuardTest {
+    private fun r(name: String, t: Double, pct: Int = 100, charging: Boolean = true, thermal: Int = 0) =
+        Guard.Reading(name, pct, charging, t, thermal)
+
+    @Test fun holdsAtHotAndReleasesOnlyBelowResume() {
+        val g = Guard(hotC = 43.0, resumeC = 39.0)
+        assertNull(g.update(listOf(r("S22", 40.0), r("Pixel", 30.0))))
+        assertNull(g.holding)
+        val c = g.update(listOf(r("S22", 43.2), r("Pixel", 30.0)))!!
+        assertTrue(c.hold)
+        assertEquals("S22 43.2°C", g.holding)
+        // Between resume and hot: still holding (hysteresis), no change reported.
+        assertNull(g.update(listOf(r("S22", 41.0), r("Pixel", 30.0))))
+        assertNotNull(g.holding)
+        val back = g.update(listOf(r("S22", 39.0), r("Pixel", 30.0)))!!
+        assertTrue(!back.hold)
+        assertNull(g.holding)
+    }
+
+    @Test fun severeThermalStatusHoldsEvenWhenBatteryIsCool() {
+        val g = Guard()
+        g.update(listOf(r("S22", 35.0, thermal = 3)))
+        assertEquals("S22 35.0°C, thermal status 3", g.holding)
+        // Moderate (2) keeps holding; only below moderate and under resume releases.
+        g.update(listOf(r("S22", 35.0, thermal = 2)))
+        assertNotNull(g.holding)
+        g.update(listOf(r("S22", 35.0, thermal = 1)))
+        assertNull(g.holding)
+    }
+
+    @Test fun lowBatteryHoldsOnlyWhenNotCharging() {
+        val g = Guard(lowPct = 15, resumePct = 25)
+        g.update(listOf(r("Pixel", 30.0, pct = 12, charging = true)))
+        assertNull(g.holding)
+        g.update(listOf(r("Pixel", 30.0, pct = 12, charging = false)))
+        assertEquals("Pixel battery 12% and not charging", g.holding)
+        g.update(listOf(r("Pixel", 30.0, pct = 20, charging = false)))
+        assertNotNull(g.holding)
+        g.update(listOf(r("Pixel", 30.0, pct = 20, charging = true)))
+        assertNull(g.holding)
+    }
+
+    @Test fun missingReadingsAreIgnoredAndUnplannedPhonesForgotten() {
+        val g = Guard()
+        g.update(listOf(Guard.Reading.of("Old", JSONObject())))
+        assertNull(g.holding)
+        g.update(listOf(r("Gone", 50.0)))
+        assertNotNull(g.holding)
+        g.update(listOf(r("Other", 30.0)))
+        assertNull(g.holding)
+        val s = Guard.Reading.of("S22", JSONObject("""{"batteryPct":80,"charging":false,"tempC":41.5,"thermal":1}"""))
+        assertEquals(Guard.Reading("S22", 80, false, 41.5, 1), s)
+    }
+
+    @Test fun chargeLimitOnlyTouchesPhonesThatHaveTheSetting() {
+        var put = 0
+        assertEquals(ChargeLimit.Result.ENABLED, ChargeLimit.decide("0") { put++ })
+        assertEquals(ChargeLimit.Result.ALREADY_ON, ChargeLimit.decide("1") { put++ })
+        assertEquals(ChargeLimit.Result.UNSUPPORTED, ChargeLimit.decide("null") { put++ })
+        assertEquals(1, put)
+    }
+
+    @Test fun configDefaultsAndProxyPort() {
+        val none = File.createTempFile("host", ".properties").apply { deleteOnExit() }
+        val d = Config.load(emptyMap(), none)
+        assertTrue(d.guard && d.chargeLimit && d.proxied)
+        assertEquals(43.0, d.guardHotC, 0.0)
+        assertEquals(d.port + 1, d.serverPort)
+        val off = Config.load(mapOf("guard" to "false", "guardHotC" to "45"), none)
+        assertEquals(off.port, off.serverPort)
+        assertEquals(45.0, off.guardHotC, 0.0)
+    }
+}

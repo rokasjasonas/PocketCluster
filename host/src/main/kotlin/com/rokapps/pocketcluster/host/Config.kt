@@ -37,10 +37,23 @@ data class Config(
     val prompt: PromptMode = PromptMode.FULL,
     /** Own system prompt for `prompt=slim`; empty = [Slim.DEFAULT_PROMPT]. */
     val promptFile: File? = null,
+    /** Hold new requests while a phone is too hot or nearly flat ([Guard]); needs the API proxy. */
+    val guard: Boolean = true,
+    /** Battery temperature (°C) at which new requests wait, and the one every phone must fall to. */
+    val guardHotC: Double = 43.0,
+    val guardResumeC: Double = 39.0,
+    /** A phone not charging at or below this battery % holds new requests until it is back at +10. */
+    val guardLowPct: Int = 15,
+    /** Longest a request waits for the phones to cool before it gets HTTP 503. */
+    val guardWaitS: Int = 900,
+    /** Switch on the phone's own charge limit where adb can (Samsung "Protect battery", see [ChargeLimit]). */
+    val chargeLimit: Boolean = true,
 ) {
-    /** Where llama-server listens: [port] itself, or the next port behind the slim proxy. */
-    val serverPort: Int get() = if (prompt == PromptMode.SLIM) port + 1 else port
-    val serverListen: String get() = if (prompt == PromptMode.SLIM) "127.0.0.1" else listen
+    /** The host's own proxy sits on [port] when it rewrites prompts or gates requests. */
+    val proxied: Boolean get() = prompt == PromptMode.SLIM || guard
+    /** Where llama-server listens: [port] itself, or the next port behind the proxy. */
+    val serverPort: Int get() = if (proxied) port + 1 else port
+    val serverListen: String get() = if (proxied) "127.0.0.1" else listen
 
     fun llamaDir(tag: String) = llamaDir ?: home(".local/share/pocketcluster/llama-$tag")
 
@@ -81,12 +94,19 @@ data class Config(
                 extraArgs = s("extraArgs")?.split(Regex("\\s+"))?.filter { it.isNotEmpty() } ?: d.extraArgs,
                 prompt = s("prompt")?.let(PromptMode::parse) ?: d.prompt,
                 promptFile = s("promptFile")?.let(::path),
+                guard = s("guard")?.toBoolean() ?: d.guard,
+                guardHotC = s("guardHotC")?.toDouble() ?: d.guardHotC,
+                guardResumeC = s("guardResumeC")?.toDouble() ?: d.guardResumeC,
+                guardLowPct = s("guardLowPct")?.toInt() ?: d.guardLowPct,
+                guardWaitS = s("guardWaitS")?.toInt() ?: d.guardWaitS,
+                chargeLimit = s("chargeLimit")?.toBoolean() ?: d.chargeLimit,
             )
         }
 
         val KEYS = setOf(
             "model", "modelsDir", "ctx", "kv", "split", "listen", "port", "apiKeyFile", "alias",
             "hostMb", "outputOnHost", "squeeze", "squeezeFloorMb", "threads", "llamaDir", "emulators", "autoGrow", "extraArgs", "prompt", "promptFile",
+            "guard", "guardHotC", "guardResumeC", "guardLowPct", "guardWaitS", "chargeLimit",
         )
     }
 }

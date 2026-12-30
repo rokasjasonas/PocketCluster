@@ -90,9 +90,10 @@ object Slim {
 }
 
 /**
- * The API port when `prompt=slim`: llama-server listens on 127.0.0.1:[upstreamPort] and this passes
- * every request through, streaming the reply as it comes (SSE included). Only chat completions that
- * [Slim.isHarness] are rewritten. When the client goes away the upstream connection is closed too,
+ * The API port when `prompt=slim` or `guard=true`: llama-server listens on 127.0.0.1:[upstreamPort]
+ * and this passes every request through, streaming the reply as it comes (SSE included). With [slim],
+ * chat completions that [Slim.isHarness] are rewritten. New generation requests wait while [gate]
+ * names a reason (a hot or flat phone, see [Guard]) and get HTTP 503 after [maxWaitS]. When the client goes away the upstream connection is closed too,
  * so llama-server stops generating, as it would for a direct client.
  */
 class ApiProxy(
@@ -101,6 +102,9 @@ class ApiProxy(
     private val upstreamPort: Int,
     private val prompt: String,
     private val log: (String) -> Unit,
+    private val slim: Boolean = true,
+    private val gate: () -> String? = { null },
+    private val maxWaitS: Int = 900,
 ) {
     private var server: HttpServer? = null
 
@@ -110,7 +114,7 @@ class ApiProxy(
         s.createContext("/") { ex -> runCatching { handle(ex) }.onFailure { runCatching { ex.close() } } }
         s.start()
         server = s
-        log("API on http://$listen:$port (prompt=slim, llama-server behind it on 127.0.0.1:$upstreamPort)")
+        log("API on http://$listen:$port (prompt=${if (slim) "slim" else "full"}, llama-server behind it on 127.0.0.1:$upstreamPort)")
     }
 
     fun stop() { server?.stop(0); server = null }
@@ -118,7 +122,15 @@ class ApiProxy(
     private fun handle(ex: HttpExchange) {
         var body = ex.requestBody.readBytes()
         val path = ex.requestURI.rawPath
-        if (ex.requestMethod == "POST" && path.endsWith("/chat/completions") && body.isNotEmpty()) {
+        if (ex.requestMethod == "POST" && GENERATES.any { path.endsWith(it) }) {
+            val why = waitForGate()
+            if (why != null) {
+                reply(ex, 503, JSONObject().put("error", JSONObject().put("code", 503).put("type", "unavailable_error")
+                    .put("message", "phones need a break: $why (waited ${maxWaitS}s)")).toString())
+                return
+            }
+        }
+        if (slim && ex.requestMethod == "POST" && path.endsWith("/chat/completions") && body.isNotEmpty()) {
             runCatching { Slim.rewrite(JSONObject(String(body, Charsets.UTF_8)), prompt) }.getOrNull()?.let { r ->
                 body = r.body.toString().toByteArray(Charsets.UTF_8)
                 log("slim: agent request — dropped ${r.droppedTools} tool(s) and a ${r.systemCharsBefore}-char system prompt (now ${r.systemCharsAfter})")
@@ -161,6 +173,19 @@ class ApiProxy(
         }
     }
 
+    /** Waits while [gate] holds; returns the reason if it still holds after [maxWaitS], else null. */
+    private fun waitForGate(): String? {
+        var why = gate() ?: return null
+        log("guard: request waits — $why")
+        val until = System.currentTimeMillis() + maxWaitS * 1000L
+        while (System.currentTimeMillis() < until) {
+            Thread.sleep(2000)
+            why = gate() ?: return null.also { log("guard: request released") }
+        }
+        log("guard: request refused after ${maxWaitS}s — $why")
+        return why
+    }
+
     private fun reply(ex: HttpExchange, code: Int, json: String) {
         val b = json.toByteArray()
         ex.responseHeaders.set("Content-Type", "application/json")
@@ -169,6 +194,9 @@ class ApiProxy(
     }
 
     companion object {
+        /** Endpoints that make the phones work (generation); the rest (/health, /slots, /models) never wait. */
+        private val GENERATES = listOf("/chat/completions", "/completions", "/completion", "/infill", "/embeddings", "/responses", "/messages")
+
         private val HOP_HEADERS = setOf(
             "host", "connection", "content-length", "transfer-encoding", "keep-alive", "proxy-connection", "te", "trailer", "upgrade",
         )

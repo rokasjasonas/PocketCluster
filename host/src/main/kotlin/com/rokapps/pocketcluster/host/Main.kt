@@ -18,6 +18,8 @@ Settings (~/.config/pocketcluster/host.properties, or --key value):
   listen=127.0.0.1  apiKeyFile=<file>  alias=cluster  hostMb=0  threads=4  modelsDir=...
   outputOnHost=true  (keep the output matrix, ~0.8 GB for a 9B, in this computer's RAM, not a phone's)
   squeeze=true  squeezeFloorMb=400  (before planning: close background apps, compact, one memory pulse)
+  guard=true  guardHotC=43  guardResumeC=39  guardLowPct=15  guardWaitS=900  (new requests wait while a phone is hot or flat)
+  chargeLimit=true  (switch on the phone's own battery protection where adb can: Samsung)
   llamaDir=...  emulators=false  autoGrow=true  extraArgs="..."
   prompt=full|slim  (slim: coding-agent requests get a short system prompt and no tools; llama-server
                      then listens on port+1 behind this host)   promptFile=<own system prompt>
@@ -86,7 +88,8 @@ private fun status() {
         val s = runCatching { JSONObject(URL("http://127.0.0.1:${p.optInt("statusPort")}/status").readText()) }.getOrNull()
         if (s == null) { println("  ${p.optString("name")}: unreachable"); continue }
         println("  ${p.optString("name")}: ${s.optString("activity")} · ${s.optLong("availMb")} MB free · ${s.optInt("batteryPct")}%" +
-            (if (s.optBoolean("charging")) " charging" else "") + (s.optDouble("tempC").takeIf { !it.isNaN() }?.let { " · %.0f°C".format(it) } ?: ""))
+            (if (s.optBoolean("charging")) " charging" else "") + (s.optDouble("tempC").takeIf { !it.isNaN() }?.let { " · %.0f°C".format(it) } ?: "") +
+            (s.optInt("thermal", -1).takeIf { it >= 1 }?.let { " · thermal status $it" } ?: ""))
     }
 }
 

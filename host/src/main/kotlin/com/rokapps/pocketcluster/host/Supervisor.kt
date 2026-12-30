@@ -24,6 +24,9 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
     /** Models llama.cpp refused to split by tensor (architecture not supported): they get layer mode. */
     private val noTensor = HashSet<String>()
     private val squeeze by lazy { Squeeze(adb, cfg.squeezeFloorMb, ::log) }
+    private val guard = Guard(cfg.guardHotC, cfg.guardResumeC, cfg.guardLowPct, cfg.guardLowPct + 10)
+    /** Phones whose charge-limit result was already logged (it's checked on every prepare). */
+    private val chargeLogged = HashSet<String>()
 
     fun log(msg: String) = println("${java.time.LocalTime.now().withNano(0)} $msg")
 
@@ -52,6 +55,13 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         // Squeeze first: Samsung's low-memory killer may take the app (and its worker) down with the
         // pulse, and the worker start below brings it back. Squeezing after the start lost the S22.
         if (cfg.squeeze) runCatching { squeeze.run(d.serial) }.onFailure { log("${d.serial}: squeeze failed: ${it.message}") }
+        if (cfg.chargeLimit) runCatching { ChargeLimit.apply(adb, d.serial) }.getOrNull()?.let { r ->
+            if (r == ChargeLimit.Result.ENABLED || chargeLogged.add(d.serial)) log("${d.serial}: " + when (r) {
+                ChargeLimit.Result.ENABLED -> "switched on battery protection (Samsung stops charging early)"
+                ChargeLimit.Result.ALREADY_ON -> "battery protection is on"
+                ChargeLimit.Result.UNSUPPORTED -> "no charge limit adb can switch on: it stays at 100% on USB (set one in the phone's battery settings if it has one)"
+            })
+        }
         val st = adb.control(d.serial, "state") ?: run { log("${d.serial}: app did not answer"); return null }
         if (st.optString("role") != "Worker") {
             if (st.optString("server") != "Off") {
@@ -136,7 +146,10 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
     fun run() {
         Runtime.getRuntime().addShutdownHook(Thread { stopServer(); writeState("stopped", "supervisor exited") })
         killStray()
-        if (cfg.prompt == PromptMode.SLIM) ApiProxy(cfg.listen, cfg.port, cfg.serverPort, ApiProxy.promptText(cfg), ::log).start()
+        if (cfg.proxied) ApiProxy(
+            cfg.listen, cfg.port, cfg.serverPort, ApiProxy.promptText(cfg), ::log,
+            slim = cfg.prompt == PromptMode.SLIM, gate = { if (cfg.guard) guard.holding else null }, maxWaitS = cfg.guardWaitS,
+        ).start()
         var failures = 0
         while (true) {
             val reason = runOnce()
@@ -242,19 +255,26 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         val planned = phones.associateBy { it.serial }
         val misses = HashMap<String, Int>()
         var idleTicks = 0
+        guard.reset()
         while (true) {
             Thread.sleep(3000)
             if (!p.isAlive) return "llama-server exited (${p.exitValue()})"
             rpcErr.get()?.let { stopServer(); return "phone unreachable: $it" }
             val devs = adb.devices()
+            val readings = ArrayList<Guard.Reading>()
             for (ph in planned.values) {
                 val gone = devs.none { it.serial == ph.serial && it.ready }
                 val s = if (gone) null else status(ph.statusPort)
+                s?.let { readings += Guard.Reading.of(ph.name, it) }
                 val bad = s == null || s.optString("role") != "worker"
                 misses[ph.serial] = if (bad) (misses[ph.serial] ?: 0) + 1 else 0
                 if (gone || misses.getValue(ph.serial) >= 5) {
                     stopServer(); return "lost ${ph.name}" + if (gone) " (unplugged)" else " (no status for 15 s)"
                 }
+            }
+            if (cfg.guard) guard.update(readings)?.let { c ->
+                log("guard: " + if (c.hold) "new requests wait — ${c.message}" else "released — ${c.message}")
+                writeState("ready", guard.holding?.let { "holding new requests: $it" } ?: "loaded in ${loadS}s", phones, hp, model)
             }
             if (cfg.autoGrow) {
                 val fresh = devs.filter { it.ready && it.serial !in planned && (it.usb || (cfg.emulators && it.emulator)) }

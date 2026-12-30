@@ -36,6 +36,11 @@ outputOnHost=true   # output.weight (~0.8 GB for a 9B) in this computer's RAM, n
 squeeze=true        # free RAM on each phone before planning (closes background apps, see below)
 squeezeFloorMb=400  # the memory pulse never takes a phone below this much available RAM
 prompt=slim         # coding agents: short system prompt, no tools (see below); default full
+guard=true          # new requests wait while a phone is hot or nearly flat (see "While serving")
+guardHotC=43        # battery °C that holds new requests; all phones must fall to guardResumeC=39
+guardLowPct=15      # a phone not charging at this battery % holds until it is back at +10
+guardWaitS=900      # a held request gets HTTP 503 after this long
+chargeLimit=true    # switch on the phone's own battery protection where adb can (Samsung)
 ```
 
 ## `prompt=slim`: coding agents without the preamble
@@ -87,9 +92,29 @@ slimmer OpenCode agent (it only sends `plan` or nothing), so the host does it:
    low-memory killer did not kill the adj-200 process first. Samsung's lmkd ends the pulse early
    ("Killed"), which is harmless — but it may also kill the app and its worker, so the squeeze runs
    first and the worker is (re)started after it.
+   **Charge limit** (`chargeLimit=true`): cluster phones sit on USB at 100 % for weeks, warm, which
+   wears lithium cells fastest. Samsung's "Protect battery" is writable from adb
+   (`settings put global protect_battery 1`; a full S22 went from "full" to "not charging" on USB
+   power). Other phones are reported once ("no charge limit adb can switch on"): Pixels keep theirs
+   in root-only sysfs; set it in the phone's battery settings if it has one.
 7. While serving: a phone that is unplugged or silent for 15 s → stop, re-plan without it,
    reload (the phones' tensor cache makes reloads quick). A newly plugged phone → re-plan once the
    server is idle (`autoGrow`).
+   **Guard** (`guard=true`): every 3 s the host reads each phone's battery %, charging, battery
+   temperature and Android's thermal status from its `/status`. While a phone is at `guardHotC` or
+   thermal status 3 (severe), or not charging at `guardLowPct`, NEW generation requests wait at the
+   host's proxy (`/health`, `/slots`, `/models` never wait); the running one finishes. They go on
+   when every phone is at `guardResumeC` and below thermal status 2, and with battery to spare, or
+   get HTTP 503 after `guardWaitS`. The proxy therefore runs whenever `guard=true`, also with
+   `prompt=full`. Measured 2026-12-30: 2000 generated tokens (11 min) took both phones from ~22 to
+   ~31 °C at thermal status 0 and 3.01 tok/s start to end, so in a cool room the guard is a safety
+   net, not a brake. `pocketcluster-host status` shows each phone's battery, temperature and thermal status.
+
+## Measuring a change
+
+`scripts/eval/` (see its README): `speed.py` for tok/s, `smart.py` for a fixed graded question set
+(GSM8K, MMLU-Pro, HumanEval) through the cluster with thinking on, `kld.sh` for quant damage
+(KL divergence vs a reference). Run them on every model or setting change; log in `RESULTS.md`.
 
 ## Measured (Galaxy S22 over USB, this computer = TrueNAS container)
 
