@@ -8,6 +8,11 @@ Three suites, picked once (seed 20261230) and vendored in data/ so every run ask
   humaneval  10 HumanEval functions. Graded by running the official tests (python3 -I, 20 s, 1 GB).
 --quick asks 5 + 14 + 3 (one MMLU-Pro per category) for a settings change.
 
+Battery pause (default on): before each question every phone in the host's plan is read; if one is
+at --battery-floor % or below, the run waits until it is back at --battery-resume %.
+A phone on a weak USB port (NAS USB 2 = 500 mA) drains ~13 %/h while it computes and charges while
+idle. The question already running always finishes.
+
 Every answer is appended to <out>.jsonl as it arrives, so a run can be stopped and resumed (rerun
 the same command). Python stdlib only.
 
@@ -100,6 +105,47 @@ def ask(url, key, text, a):
             "gen_tps": round(tm.get("predicted_per_second", 0), 2), "wall_s": round(time.time() - t, 1)}
 
 
+STATE = os.path.expanduser("~/.local/state/pocketcluster-host/state.json")
+
+
+def batteries():
+    """(name, pct, charging) for every phone in the host's current plan; [] if the host isn't up."""
+    try:
+        phones = json.load(open(STATE)).get("phones", [])
+    except (OSError, ValueError):
+        return []
+    out = []
+    for p in phones:
+        try:
+            s = json.load(urllib.request.urlopen(f"http://127.0.0.1:{p['statusPort']}/status", timeout=5))
+            out.append((p.get("name", "?"), int(s.get("batteryPct", -1)), bool(s.get("charging"))))
+        except Exception:
+            pass
+    return out
+
+
+def low(readings, floor):
+    # Level only: on a 500 mA port under load the app's "charging" flag flickers (status CHARGING and
+    # NOT_CHARGING alternate) while the level keeps falling, so it can't tell draining from charging.
+    return [(n, pct) for n, pct, _ in readings if 0 <= pct <= floor]
+
+
+def wait_for_battery(floor, resume, poll_s=60, read=batteries, sleep=time.sleep):
+    """Blocks while a phone is at or below [floor] %, until every such phone is back at [resume] %."""
+    flat = low(read(), floor)
+    if not flat:
+        return 0
+    names = {n for n, _ in flat}
+    print(f"paused: {', '.join(f'{n} {p}%' for n, p in flat)} — waiting for {resume}%", flush=True)
+    waited = 0
+    while True:
+        sleep(poll_s); waited += poll_s
+        now = {n: pct for n, pct, _ in read()}
+        if all(now.get(n, -1) >= resume or now.get(n, -1) < 0 for n in names):
+            print(f"resumed after {waited // 60} min: " + ", ".join(f"{n} {now.get(n)}%" for n in names), flush=True)
+            return waited
+
+
 def wilson(k, n, z=1.96):
     if n == 0:
         return 0, 0
@@ -138,6 +184,8 @@ def main():
     ap.add_argument("--top-p", type=float, default=0.95)
     ap.add_argument("--top-k", type=int, default=20)
     ap.add_argument("--max-tokens", type=int, default=6144, help="thinking + answer; cut-off answers count as wrong")
+    ap.add_argument("--battery-floor", type=int, default=30, help="pause when a phone is at this %% (0 = off)")
+    ap.add_argument("--battery-resume", type=int, default=80, help="continue once it is back at this %%")
     ap.add_argument("--summary", nargs="*", help="print the score table of these result files and exit")
     a = ap.parse_args()
     if a.summary is not None:
@@ -151,6 +199,8 @@ def main():
     todo = [(s, it) for s in a.suites.split(",") for it in pick(s, load(s), a.quick) if it["id"] not in done]
     print(f"{a.label}: {len(todo)} question(s) to ask, {len(done)} already answered → {out}", flush=True)
     for i, (suite, it) in enumerate(todo, 1):
+        if a.battery_floor > 0:
+            wait_for_battery(a.battery_floor, a.battery_resume)
         try:
             r = ask(a.url.rstrip("/"), key, prompt(suite, it), a)
         except Exception as e:  # server restarted, phone lost, guard refused: stop, rerun resumes

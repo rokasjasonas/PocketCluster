@@ -50,5 +50,9 @@ cd scripts/eval
 KLD_BASE=9b-q8 ./kld.sh test ~/.cache/pocketcluster/models/Qwen3.5-9B-IQ4_NL.gguf 9b-iq4nl   # after: ./kld.sh base <Q8_0.gguf> 9b-q8
 ```
 
+Battery: `smart.py` pauses before the next question while any phone is at 30 % or below and waits
+until it is back at 80 % (`--battery-floor`, `--battery-resume`; 0 = off). The Pixel 4 on the NAS's
+USB 2 port gets 500 mA and drained 100 → 59 % in 3 h of benchmark; idle, it charges.
+
 The guard holds requests while a phone is hot (`guard=true`): a long eval run waits instead of
 failing; after `guardWaitS` it stops with HTTP 503 and the rerun resumes.
