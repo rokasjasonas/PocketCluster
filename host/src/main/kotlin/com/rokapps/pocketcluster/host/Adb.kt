@@ -48,6 +48,18 @@ class Adb(private val adb: String = "adb") {
 
     fun sendHomeAndSleep(serial: String) { shell(serial, "input keyevent KEYCODE_HOME; input keyevent KEYCODE_SLEEP") }
 
+    /**
+     * Keeps the app on screen for as long as the phone is on USB: screen never times out (`svc power
+     * stayon usb`), brightness at its minimum, no swipe lock in front of the app. For phones that move
+     * the worker along with the app's cgroup (Android 16 / One UI 8): there the worker only keeps the
+     * big cores while the app is the top app with the screen on.
+     */
+    fun keepAppOnScreen(serial: String) {
+        shell(serial, "svc power stayon usb; settings put system screen_brightness_mode 0; settings put system screen_brightness 1; " +
+            "locksettings get-disabled | grep -q true || locksettings set-disabled true; " +
+            "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -n $PKG/.MainActivity")
+    }
+
     /** Sends a TestControl command to the app (see app core/TestControl.kt) and returns its JSON reply. */
     fun control(serial: String, cmd: String, arg: String = "_"): JSONObject? {
         require(cmd.none { it == '\'' } && arg.none { it == '\'' })

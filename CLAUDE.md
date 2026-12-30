@@ -153,6 +153,12 @@ phones are workers — see `host/README.md`.
   before v0.17.0 it fell into "output" and landed on the last phone. `plan --assume <MB,…>` dry-runs
   plans without touching phones. Phones need 20.6 GB for UD-IQ4_NL (block 40 = the MTP layer, a full
   MoE block, counted like any layer).
+- Android 16 (One UI 8, Galaxy S22+) moves the app's child processes WITH the app between cgroups:
+  the worker had all cores right after the restart, then CPUs 0-2 (cpuset moderate / cpu background)
+  some seconds after Home + screen off, and the whole cluster generated ~0.2 tok/s (prompt 4.9). A
+  swipe lock covering the app had the same effect (focus = NotificationShade). `Supervisor.recheckWorkers`
+  (every 30 s while serving) brings the app back; if the worker follows it, the phone is kept awake
+  (`Adb.keepAppOnScreen`: `svc power stayon usb`, brightness 1, swipe lock off). 3 phones: 13.9 / 3.29 tok/s.
 - Samsung `protect_battery`: One UI 7 = 0/1; One UI 8 = mode (3 basic default); 1 = hold at 80 %.
 - USB in the container: after a NAS reboot or a replug onto another bus, `/dev/bus/usb/<bus>/<dev>`
   must be created inside cloudcli (`mknod -m 0666 … c 189 <(bus-1)*128+dev-1>`), then `adb kill-server`.

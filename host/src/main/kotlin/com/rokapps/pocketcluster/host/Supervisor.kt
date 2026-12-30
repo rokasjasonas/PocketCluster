@@ -101,9 +101,9 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
      * (0-7) and keeps that after Home and screen-off.
      */
     private fun ensureFastCores(d: Adb.Device) {
-        repeat(2) { attempt ->
+        for (attempt in 0..1) {
             val (allowed, possible) = adb.workerCpus(d.serial) ?: return
-            if (allowed == possible) return
+            if (allowed == possible) break
             log("${d.serial}: worker may only use CPUs $allowed of $possible — restarting it with the app on screen")
             restartWorkerInForeground(d)
             if (attempt == 1) adb.workerCpus(d.serial)?.let { (a, p) ->
@@ -112,12 +112,42 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         }
     }
 
+    /**
+     * Phones whose worker follows the app between cgroups (Android 16 / One UI 8, Galaxy S22+): all
+     * cores right after a restart with the app on screen, CPUs 0-2 (cpuset moderate, cpu background)
+     * some seconds after Home + screen off, and the whole cluster generated ~0.2 tok/s instead of 3.3.
+     * There the worker can only keep the big cores while the app stays on screen.
+     */
+    private val keptAwake = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * While serving: a worker that lost the big cores gets its app brought back to the front. If the
+     * worker follows it back, the phone is kept awake from then on ([Adb.keepAppOnScreen]); if it
+     * doesn't (Android 15 and older never move a running worker), the screen setting is undone.
+     */
+    private fun recheckWorkers(phones: Collection<Phone>) {
+        for (ph in phones) {
+            val (allowed, possible) = adb.workerCpus(ph.serial) ?: continue
+            if (allowed == possible) continue
+            adb.keepAppOnScreen(ph.serial); Thread.sleep(3000)
+            val back = adb.workerCpus(ph.serial)?.let { (a, p) -> a == p } ?: false
+            if (back) {
+                if (keptAwake.add(ph.serial)) log("${ph.name}: worker had dropped to CPUs $allowed with its app (Android 16 moves it along) — keeping the app on screen, screen on at minimum brightness while on USB")
+                else log("${ph.name}: app had left the screen (worker on CPUs $allowed) — brought it back")
+            } else {
+                adb.shell(ph.serial, "svc power stayon false")
+                log("${ph.name}: worker is stuck on CPUs $allowed and bringing the app back didn't help")
+            }
+        }
+    }
+
     /** Worker restart that keeps it on all cores (see [ensureFastCores]). */
     private fun restartWorkerInForeground(d: Adb.Device) {
         adb.control(d.serial, "worker-stop"); Thread.sleep(1500)
-        adb.bringAppToFront(d.serial); Thread.sleep(2500)
+        if (d.serial in keptAwake) adb.keepAppOnScreen(d.serial) else adb.bringAppToFront(d.serial)
+        Thread.sleep(2500)
         adb.control(d.serial, "worker-start"); Thread.sleep(3000)
-        adb.sendHomeAndSleep(d.serial)
+        if (d.serial !in keptAwake) adb.sendHomeAndSleep(d.serial)
     }
 
     /**
@@ -256,8 +286,10 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         val misses = HashMap<String, Int>()
         var idleTicks = 0
         guard.reset()
+        var ticks = 0
         while (true) {
             Thread.sleep(3000)
+            if (++ticks % 10 == 1) runCatching { recheckWorkers(planned.values) }
             if (!p.isAlive) return "llama-server exited (${p.exitValue()})"
             rpcErr.get()?.let { stopServer(); return "phone unreachable: $it" }
             val devs = adb.devices()

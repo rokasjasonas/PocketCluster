@@ -112,6 +112,15 @@ slimmer OpenCode agent (it only sends `plan` or nothing), so the host does it:
    ~31 °C at thermal status 0 and 3.01 tok/s start to end, so in a cool room the guard is a safety
    net, not a brake. `pocketcluster-host status` shows each phone's battery, temperature and thermal status.
 
+## Android 16 phones stay awake
+
+On Android 16 (seen on a Galaxy S22+ with One UI 8) the worker moves between CPU groups together
+with the app: once the app leaves the screen it drops to the three little cores and the whole cluster
+slows to ~0.2 tok/s. While serving, the host checks every worker's cores every 30 s; when bringing
+the app back to the front restores them, that phone keeps the app on screen for as long as it is on
+USB (screen on at minimum brightness, swipe lock off). A PIN lock prevents that: use no lock on
+cluster phones.
+
 ## Will a model fit phones I don't have yet?
 
 `pocketcluster-host plan --assume 4079,5096,5302,13000 --model <file>` plans for phones with that

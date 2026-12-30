@@ -45,3 +45,26 @@ the same label; resume skips answered questions), so no answer was lost.
 - **Guard low battery goes by level only** (the flickering charging flag), and `smart.py`'s default
   budget is now 16384 tokens: 5 of the first 12 answers were cut off at 6144, all of them the wrong
   ones — the score was measuring the budget.
+
+## 21:20 — three phones ran at 0.2 tok/s: Android 16 drags the worker along with the app (v0.17.1)
+
+After v0.17.0 the speed check never finished: llama-server logged prompt processing at 4.89 tok/s
+(was 14) and 99 tokens decoded in ~8 min. Per phone `/proc/<worker>/status` + `/proc/<pid>/cgroup`:
+Pixel 4 and S22 workers in `cpuset:/top-app`, CPUs 0-7; the **S22+ worker in `cpuset:/moderate`,
+`cpu:/background`, CPUs 0-2**, at 313 % CPU on the little cores. Every token goes through it.
+
+Two causes, stacked:
+1. The S22+ had a swipe lock: `dumpsys window` focus = `NotificationShade`, so the app never became
+   the top app and `wm dismiss-keyguard` did nothing. `locksettings get-disabled` → false;
+   `dumpsys trust` → `deviceLocked=0` (no PIN). `locksettings set-disabled true` fixed that part.
+2. On Android 16 the worker **follows the app**: app to front → worker `top-app` 0-7; screen off →
+   both back to `moderate`; Home → `moderate`. On Android 13/15 a child keeps the cgroup it was born
+   in (the whole trick `ensureFastCores` relies on). So the restart-with-app-on-screen worked, and
+   seconds later the host's own Home + sleep undid it.
+
+Manual check: `svc power stayon usb`, brightness 1, app in front → 3 phones 14.07 / 3.26 tok/s.
+First fix attempt re-checked 6 s after the restart: too early, the demotion came later. The fix that
+works checks every planned worker every 30 s while serving; if bringing the app back restores the
+cores, that phone is kept awake from then on (log: `worker had dropped to CPUs 0-2 with its app
+(Android 16 moves it along) — keeping the app on screen`, 10 s after READY). Result: **13.86 / 3.29
+tok/s on 3 phones** (2 phones: 14.09 / 2.93).
