@@ -11,7 +11,8 @@ Three suites, picked once (seed 20261230) and vendored in data/ so every run ask
 --fast fits in --budget-min (30) minutes. At ~2.3 tok/s thinking answers cost 4-45 min each, so
 everything but one question is asked with thinking OFF and answered in a few tokens; the cost is
 then mostly reading the prompts (~14 tok/s):
-  mmlu_pro   all 28, letter only. Also records P(right letter) from the first token's logprobs: a
+  mmlu_pro   all 28, letter only. Also records P(right letter) from the logprobs where the reply
+             first writes a letter (after any markdown such as `**`): a
              continuous score that moves before accuracy does (a damaged quant or a broken split
              shows as lower confidence even when the argmax letter is still right).
   gsm8k      all 20, final number only (mental arithmetic: low score, but stable between runs).
@@ -129,7 +130,7 @@ def ask(url, key, text, a, think=True, max_tokens=None, logprobs=False):
     if key:
         req.add_header("Authorization", "Bearer " + key)
     t = time.time()
-    content, thinking, first_top, finish, tm = [], 0, None, None, {}
+    content, thinking, tops, finish, tm = [], 0, [], None, {}
     with urllib.request.urlopen(req, timeout=4 * 3600) as r:
         for raw in r:
             line = raw.decode("utf-8", "replace").strip()
@@ -142,17 +143,29 @@ def ask(url, key, text, a, think=True, max_tokens=None, logprobs=False):
                 content.append(delta.get("content") or "")
                 thinking += len(delta.get("reasoning_content") or "")
                 finish = ch.get("finish_reason") or finish
-                lp = (ch.get("logprobs") or {}).get("content") or []
-                if first_top is None and lp and delta.get("content"):
-                    first_top = lp[0].get("top_logprobs") or []
+                for lp in (ch.get("logprobs") or {}).get("content") or []:
+                    tops.append((lp.get("token", ""), lp.get("top_logprobs") or []))
     return {"content": "".join(content), "finish": finish, "thinking_chars": thinking,
             "tokens": tm.get("predicted_n"), "gen_tps": round(tm.get("predicted_per_second", 0), 2),
-            "first_top": first_top, "wall_s": round(time.time() - t, 1)}
+            "tops": tops if logprobs else None, "wall_s": round(time.time() - t, 1)}
 
 
-def p_right(first_top, gold):
-    """Probability the model put on the right letter as its first token (0 if not in the top 10)."""
-    return round(sum(math.exp(x["logprob"]) for x in first_top or [] if x.get("token", "").strip().upper() == gold), 4)
+def _letter(tok):
+    t = re.sub(r"[^A-Za-z]", "", tok)
+    return t.upper() if len(t) == 1 and t.upper() in LETTERS else None
+
+
+def p_right(tops, gold):
+    """Probability the model put on the right letter where it first wrote a letter (0 if not in the top 10).
+
+    Not simply the first token: Qwen4 answers `**J**` with thinking off, whose first token is `**`.
+    The answer position is the first generated token that is one option letter once markdown and
+    punctuation are stripped; top-10 alternatives there are normalised the same way. For a model that
+    replies with the bare letter (Qwen3.5-9B) this is the first token, as before."""
+    for tok, top in tops or []:
+        if _letter(tok):
+            return round(sum(math.exp(x["logprob"]) for x in top if _letter(x.get("token", "")) == gold), 4)
+    return 0.0
 
 
 def fast_plan():
@@ -297,10 +310,10 @@ def main():
             print(f"stopped at {it['id']}: {e}", flush=True); sys.exit(1)
         ok, got = grade(suite, it, r["content"])
         row = {"id": qid(it, think), "suite": suite, "think": think, "correct": bool(ok), "got": got,
-               "gold": it.get("answer", ""), **{k: v for k, v in r.items() if k not in ("content", "first_top")},
+               "gold": it.get("answer", ""), **{k: v for k, v in r.items() if k not in ("content", "tops")},
                "answer_tail": r["content"][-300:], "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
-        if r["first_top"] is not None and suite == "mmlu_pro":
-            row["p_right"] = p_right(r["first_top"], it["answer"])
+        if r["tops"] is not None and suite == "mmlu_pro":
+            row["p_right"] = p_right(r["tops"], it["answer"])
         open(out, "a").write(json.dumps(row) + "\n")
         print(f"[{i}/{len(todo)}] {row['id']}: {'OK ' if ok else 'BAD'} got={got!r} gold={it.get('answer','')!r} "
               f"{r['tokens']} tok {r['gen_tps']} tok/s {r['wall_s']}s {r['finish']}"
