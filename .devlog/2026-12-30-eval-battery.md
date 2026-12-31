@@ -120,3 +120,39 @@ reports the worst status of all HAL sensors, so a mis-tuned voltage threshold lo
 Fix: when a phone reports ≥ 2, the host re-reads `dumpsys thermalservice` over adb (at most once a
 minute) and takes the worst status of temperature types only (0 CPU, 1 GPU, 2 battery, 3 skin, 9 NPU).
 Test fixture = the real dump.
+
+## 2026-12-31 11:30–12:40 — Qwen4-35B-A3B on 4 phones: three crashes at warmup (v0.17.3)
+
+Moved the Qwen4 UD-IQ4_NL pair into models/ so `model=auto` picks it. Plan: Red Magic layers 0-20
+(10 GB), Pixel 21-26, S22+ 27-33, S22 34-40 + output, 20.6 of 23.6 GB.
+
+**Attempt 1 (32K, q8_0):** load took 14 min (31 GB, USB 2), then 45 s after `init: llama threadpool
+init`: `recv returned 0 (peer closed?)` / `ggml-rpc.cpp:875: Remote RPC server crashed or returned
+malformed response`, exit 134. Before that: `resolve_fused_ops: layer 3 is assigned to device RPC0 but
+Flash Attention over K/V rows is assigned to device CPU (usually due to missing support)` → `Flash
+Attention over K/V rows not supported, set to disabled`. GGUF metadata explains it: head_count 16,
+head_count_kv 2, key/value_length 256, full_attention_interval 4, `attention.indexer.top_k = 2048` —
+sparse attention whose op the RPC backend doesn't have. S22+ logcat: `lmkd: Reclaim
+'com.rokapps.pocketcluster' (18133) … oom_score_adj 200 … reason: low watermark is breached and swap is
+low (5422152kB < 4781504kB)`, then `PhantomProcessRecord … libggml-rpc-server.so … died`.
+FA-off scratch ≈ ctx × ubatch × 16 × 4 B = 32768 × 512 × 64 ≈ 1 GB (+ indexer) per phone.
+
+Tried to measure buffers on the NAS CPU-only with `--no-warmup`: it starts repacking the whole 31 GB
+into RAM; killed it after 2 min before it squeezed the NAS.
+
+**Attempt 2 (ctx 16384, kv f16 — q8_0 V needs FA: "quantized V cache requires flash_attn" —,
+`extraArgs=-ub 128`):** load 5.5 min (page cache), same crash, S22+ again (`swap is low
+(4249672kB < 4781504kB)`).
+
+**Attempt 3:** S22+ capped with the app's own RAM limit (`shared_prefs/cluster.xml` → `limitMb 2800`
+via `run-as`). The S22 then "did not come up": **its storage was full**, 36 KB free — the worker's
+tensor cache (`files/cache`) had grown to 21 GB over the Qwen4 splits (Pixel 20 GB, 7.2 GB free).
+Cleared both. Host regrew to 4 phones by itself; this time the **S22** died at warmup: `min watermark
+is breached and swap is low (2076244kB < 62914…)` — SwapTotal 4 GB, so on Samsung "swap is low" is
+simply always true and the watermark is the real limit.
+
+**Fix:** your earlier rule — the NAS may lend "a very small amount". But `hostMb=2500` planned as
+`this computer 11484 / 2500 MB input embedding OVERLOADED`: the planner charged the mmapped 11.5 GB
+engram to the host's RAM. New `ModelLayout.lookupBytes` (part of input) is not charged to the
+coordinator. Dry run: NAS layers 0-3 (2.4 GB), Red Magic 4-26 (11.0 GB), Pixel 27-32, S22+ 33-37,
+S22 38-40 + output — fits with headroom everywhere.
