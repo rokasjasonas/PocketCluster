@@ -280,6 +280,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         val loadS = (System.currentTimeMillis() - loadStart) / 1000
         log("READY on http://${cfg.listen}:${cfg.port}/v1 (model \"${cfg.alias}\") after ${loadS}s")
         writeState("ready", "loaded in ${loadS}s", phones, hp, model)
+        if (cfg.warmLookup) warmLookup(model)
 
         // Serving: watch the server, every planned phone, and new phones.
         val planned = phones.associateBy { it.serial }
@@ -325,6 +326,18 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
      * A thermal status ≥ 2 is checked against the phone's temperature sensors (at most once a
      * minute per phone): a battery-voltage sensor can raise the status on a cool phone.
      */
+    /** Reads the model's lookup tables into the file cache in the background ([Warm]); serving goes on meanwhile. */
+    private fun warmLookup(model: LocalModel) {
+        val ranges = runCatching { Warm.lookupRanges(model.parts) }.getOrElse { log("could not find the lookup tables: ${it.message}"); return }
+        if (ranges.isEmpty()) return
+        Thread {
+            val t0 = System.currentTimeMillis()
+            val bytes = runCatching { ranges.sumOf { Warm.read(it) } }.getOrElse { log("warming the lookup table failed: ${it.message}"); return@Thread }
+            log("warmed the %.1f GB lookup table in %ds (tokens read it from the file cache now, not the disk)"
+                .format(bytes / 1e9, (System.currentTimeMillis() - t0) / 1000))
+        }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; name = "warm-lookup"; start() }
+    }
+
     private fun heatOnly(ph: Phone, r: Guard.Reading): Guard.Reading {
         if (r.thermal < Guard.THERMAL_MODERATE) return r
         val now = System.currentTimeMillis()
