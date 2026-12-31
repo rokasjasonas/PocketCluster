@@ -93,8 +93,11 @@ object Slim {
  * The API port when `prompt=slim` or `guard=true`: llama-server listens on 127.0.0.1:[upstreamPort]
  * and this passes every request through, streaming the reply as it comes (SSE included). With [slim],
  * chat completions that [Slim.isHarness] are rewritten. New generation requests wait while [gate]
- * names a reason (a hot or flat phone, see [Guard]) and get HTTP 503 after [maxWaitS]. When the client goes away the upstream connection is closed too,
- * so llama-server stops generating, as it would for a direct client.
+ * names a reason (a hot or flat phone, see [Guard]) and get HTTP 503 after [maxWaitS]. When a
+ * *streaming* client goes away, the next chunk write fails, the upstream connection is closed and
+ * llama-server stops generating. A non-streaming client that goes away is NOT noticed: HttpExchange
+ * gives no way to see the socket close while we wait for upstream headers, so its answer runs to the
+ * end (seen 2026-12-31: a killed smart.py run kept the phones busy). Eval scripts stream for that reason.
  */
 class ApiProxy(
     private val listen: String,

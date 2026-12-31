@@ -3,6 +3,21 @@
 Newest first. Speed = `speed.py` warm run (≈700-token prompt, 128 tokens at temp 0). Smart =
 `smart.py` score with its 95 % interval (see README: ±12 points at 58 questions).
 
+## 2026-12-31 — 30-minute check (`smart.py --fast`), same model and phones (v0.17.1)
+
+First `--fast` baseline: 27.9 min with the first code prompt; ~25 min since the code questions
+ask for the function without its docstring (3 code questions 5.4 → 2.3 min, all still passing).
+
+| part | score | 95 % CI | note |
+|---|---|---|---|
+| mmlu_pro, no thinking | 15/28 = 54 % | 36–70 % | **P(right) 0.49** — the number to compare |
+| gsm8k, no thinking | 6/20 = 30 % | 15–52 % | mental arithmetic, final number only |
+| humaneval, no thinking | 3/3 | 44–100 % | |
+| gsm8k-21, thinking on | 1/1 | | 1170 tokens, 9 min |
+
+The no-think MMLU-Pro score is below the thinking one (57 % on 14, `--quick`), as expected; compare
+`--fast` runs only with `--fast` runs.
+
 ## 2026-12-30 — Qwen3.5-9B IQ4_NL, Pixel 4 + Galaxy S22 + Galaxy S22+, 32K q8_0 (v0.17.1)
 
 Usable RAM after squeeze, 8 % reserve: 11,852 MB. Plan: Pixel layers 0-9, S22+ 10-20, S22 21-31,

@@ -8,6 +8,18 @@ Three suites, picked once (seed 20261230) and vendored in data/ so every run ask
   humaneval  10 HumanEval functions. Graded by running the official tests (python3 -I, 20 s, 1 GB).
 --quick asks 5 + 14 + 3 (one MMLU-Pro per category) for a settings change.
 
+--fast fits in --budget-min (30) minutes. At ~2.3 tok/s thinking answers cost 4-45 min each, so
+everything but one question is asked with thinking OFF and answered in a few tokens; the cost is
+then mostly reading the prompts (~14 tok/s):
+  mmlu_pro   all 28, letter only. Also records P(right letter) from the first token's logprobs: a
+             continuous score that moves before accuracy does (a damaged quant or a broken split
+             shows as lower confidence even when the argmax letter is still right).
+  gsm8k      all 20, final number only (mental arithmetic: low score, but stable between runs).
+  humaneval  the first 3, code without thinking.
+  gsm8k-21   ONE thinking-on question, budget = what is left of the 30 min (≤ 3000 tokens), so a
+             broken thinking template or reasoning parser still shows. Skipped if < 700 tokens fit.
+It catches a broken model, quant or split; thinking quality itself needs --quick / the full set.
+
 Battery pause (default on): before each question every phone in the host's plan is read; if one is
 at --battery-floor % or below, the run waits until it is back at --battery-resume %.
 A phone on a weak USB port (NAS USB 2 = 500 mA) drains ~13 %/h while it computes and charges while
@@ -24,6 +36,7 @@ import argparse, glob, json, math, os, re, resource, subprocess, sys, tempfile, 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.expanduser("~/.local/share/pocketcluster/eval")
 LETTERS = "ABCDEFGHIJ"
+FAST_THINK_ID = "gsm8k-21"  # shortest thinking answer in the baselines (939-1170 tokens)
 
 
 def load(suite):
@@ -43,7 +56,16 @@ def pick(suite, items, quick):
     return items[: {"gsm8k": 5, "humaneval": 3}[suite]]
 
 
-def prompt(suite, it):
+def prompt(suite, it, think=True):
+    if not think and suite == "gsm8k":
+        return it["question"] + "\n\nReply with only the final number, nothing else."
+    if not think and suite == "mmlu_pro":
+        opts = "\n".join(f"{LETTERS[i]}. {o}" for i, o in enumerate(it["options"]))
+        return f"{it['question']}\n\n{opts}\n\nReply with only the letter of the correct option."
+    if not think and suite == "humaneval":  # echoing the docstring cost 40-70 % of the tokens
+        return ("Complete this Python function. Reply with the whole function (imports included) in one "
+                "```python code block, without its docstring and without any explanation.\n\n```python\n"
+                + it["prompt"] + "```")
     if suite == "gsm8k":
         return it["question"] + "\n\nSolve this step by step. End your reply with one line: Answer: <number>"
     if suite == "mmlu_pro":
@@ -64,6 +86,9 @@ def grade(suite, it, text):
             ok = False
         return ok, got
     if suite == "mmlu_pro":
+        first = re.match(r"\W*([A-J])\b", text)  # a no-think reply is just the letter
+        if first:
+            return first.group(1) == it["answer"], first.group(1)
         m = re.findall(r"Answer:\s*\**\(?([A-J])\b", text) or re.findall(r"(?:answer is|option)\s*\**\(?([A-J])\b", text, re.I)
         got = m[-1].upper() if m else ""
         return got == it["answer"], got
@@ -88,21 +113,61 @@ def run_tests(src):
             return False
 
 
-def ask(url, key, text, a):
-    body = {"messages": [{"role": "user", "content": text}], "max_tokens": a.max_tokens,
-            "temperature": a.temp, "top_p": a.top_p, "top_k": a.top_k, "seed": 1, "cache_prompt": False}
+def ask(url, key, text, a, think=True, max_tokens=None, logprobs=False):
+    """Streams the reply. Streaming matters: if this script is killed mid-answer, the host proxy only
+    notices (and frees the phones) when it fails to forward a chunk; a non-streaming request kept
+    generating on the cluster for up to max_tokens after its client was gone."""
+    body = {"messages": [{"role": "user", "content": text}], "max_tokens": max_tokens or a.max_tokens,
+            "temperature": a.temp, "top_p": a.top_p, "top_k": a.top_k, "seed": 1, "cache_prompt": False,
+            "stream": True}
+    if not think:  # greedy, no reasoning block: the reply is the answer itself
+        body.update(temperature=0, chat_template_kwargs={"enable_thinking": False})
+    if logprobs:
+        body.update(logprobs=True, top_logprobs=10)
     req = urllib.request.Request(url + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     if key:
         req.add_header("Authorization", "Bearer " + key)
     t = time.time()
-    r = json.load(urllib.request.urlopen(req, timeout=4 * 3600))
-    ch = r["choices"][0]
-    tm = r.get("timings", {})
-    return {"content": ch["message"].get("content") or "", "finish": ch.get("finish_reason"),
-            "thinking_chars": len(ch["message"].get("reasoning_content") or ""),
-            "tokens": tm.get("predicted_n") or r.get("usage", {}).get("completion_tokens"),
-            "gen_tps": round(tm.get("predicted_per_second", 0), 2), "wall_s": round(time.time() - t, 1)}
+    content, thinking, first_top, finish, tm = [], 0, None, None, {}
+    with urllib.request.urlopen(req, timeout=4 * 3600) as r:
+        for raw in r:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:") or line.endswith("[DONE]"):
+                continue
+            d = json.loads(line[5:])
+            tm = d.get("timings") or tm
+            for ch in d.get("choices") or []:
+                delta = ch.get("delta") or {}
+                content.append(delta.get("content") or "")
+                thinking += len(delta.get("reasoning_content") or "")
+                finish = ch.get("finish_reason") or finish
+                lp = (ch.get("logprobs") or {}).get("content") or []
+                if first_top is None and lp and delta.get("content"):
+                    first_top = lp[0].get("top_logprobs") or []
+    return {"content": "".join(content), "finish": finish, "thinking_chars": thinking,
+            "tokens": tm.get("predicted_n"), "gen_tps": round(tm.get("predicted_per_second", 0), 2),
+            "first_top": first_top, "wall_s": round(time.time() - t, 1)}
+
+
+def p_right(first_top, gold):
+    """Probability the model put on the right letter as its first token (0 if not in the top 10)."""
+    return round(sum(math.exp(x["logprob"]) for x in first_top or [] if x.get("token", "").strip().upper() == gold), 4)
+
+
+def fast_plan():
+    """(suite, item, think, max_tokens) in the order --fast asks them; the thinking one goes last."""
+    plan = [("mmlu_pro", it, False, 8) for it in load("mmlu_pro")]
+    plan += [("gsm8k", it, False, 16) for it in load("gsm8k")]
+    plan += [("humaneval", it, False, 512) for it in load("humaneval")[:3]]
+    plan += [("gsm8k", it, True, None) for it in load("gsm8k") if it["id"] == FAST_THINK_ID]
+    return plan
+
+
+def think_budget(left_s, tps, cap=3000, floor=700):
+    """Tokens the closing thinking question may use in [left_s] seconds; None = not enough time."""
+    n = min(cap, int(max(0, left_s - 20) * tps))
+    return n if n >= floor else None
 
 
 STATE = os.path.expanduser("~/.local/state/pocketcluster-host/state.json")
@@ -160,16 +225,21 @@ def summary(paths):
     for p in paths:
         rows = [json.loads(l) for l in open(p) if l.strip()]
         label = os.path.basename(p).rsplit(".", 1)[0]
-        for suite in ["gsm8k", "mmlu_pro", "humaneval", "all"]:
-            rs = [r for r in rows if suite == "all" or r["suite"] == suite]
+        groups = [(s, t) for s in ["gsm8k", "mmlu_pro", "humaneval"] for t in (True, False)] + [("all", None)]
+        for suite, think in groups:
+            rs = [r for r in rows if suite == "all" or (r["suite"] == suite and r.get("think", True) == think)]
             if not rs:
                 continue
+            name = suite if think in (True, None) else suite + " (no think)"
             k = sum(r["correct"] for r in rs); n = len(rs); lo, hi = wilson(k, n)
-            cut = sum(r["finish"] == "length" for r in rs)
+            ps = [r["p_right"] for r in rs if "p_right" in r]
+            if ps:
+                name += f", P(right) {sum(ps) / len(ps):.2f}"
+            cut = sum(r["finish"] == "length" and r.get("think", True) for r in rs)
             toks = sum(r.get("tokens") or 0 for r in rs) / n
             tps = sum(r.get("gen_tps") or 0 for r in rs) / n
             hrs = sum(r.get("wall_s") or 0 for r in rs) / 3600
-            print(f"| {label} | {suite} | {k}/{n} = {100*k/n:.0f}% | {100*lo:.0f}–{100*hi:.0f}% | {cut} | {toks:.0f} | {tps:.2f} | {hrs:.1f} |")
+            print(f"| {label} | {name} | {k}/{n} = {100*k/n:.0f}% | {100*lo:.0f}–{100*hi:.0f}% | {cut} | {toks:.0f} | {tps:.2f} | {hrs:.1f} |")
 
 
 def main():
@@ -179,6 +249,8 @@ def main():
     ap.add_argument("--label", help="run name: results go to %s/<label>.jsonl" % OUT_DIR)
     ap.add_argument("--suites", default="gsm8k,mmlu_pro,humaneval")
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--fast", action="store_true", help="thinking-off check that fits in --budget-min")
+    ap.add_argument("--budget-min", type=float, default=30)
     # Qwen's recommended thinking-mode sampling; a fixed seed so reruns are comparable.
     ap.add_argument("--temp", type=float, default=0.6)
     ap.add_argument("--top-p", type=float, default=0.95)
@@ -198,22 +270,43 @@ def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     out = os.path.join(OUT_DIR, a.label + ".jsonl")
     done = {json.loads(l)["id"] for l in open(out)} if os.path.isfile(out) else set()
-    todo = [(s, it) for s in a.suites.split(",") for it in pick(s, load(s), a.quick) if it["id"] not in done]
+    qid = lambda it, think: it["id"] + ("" if think else "/nothink")
+    if a.fast:
+        plan = fast_plan()
+    else:
+        plan = [(s, it, True, None) for s in a.suites.split(",") for it in pick(s, load(s), a.quick)]
+    todo = [p for p in plan if qid(p[1], p[2]) not in done]
     print(f"{a.label}: {len(todo)} question(s) to ask, {len(done)} already answered → {out}", flush=True)
-    for i, (suite, it) in enumerate(todo, 1):
+    start, paused = time.time(), 0
+    for i, (suite, it, think, max_tokens) in enumerate(todo, 1):
         if a.battery_floor > 0:
-            wait_for_battery(a.battery_floor, a.battery_resume)
+            paused += wait_for_battery(a.battery_floor, a.battery_resume)
+        if a.fast:
+            left = a.budget_min * 60 - (time.time() - start - paused)
+            if think:
+                tps = [x["gen_tps"] for x in map(json.loads, open(out)) if x.get("suite") == "humaneval" and x["gen_tps"]] if os.path.isfile(out) else []
+                max_tokens = think_budget(left, sum(tps) / len(tps) if tps else 2.0)
+                if max_tokens is None:
+                    print(f"skipped the thinking question: {left / 60:.1f} min left", flush=True); break
+            elif left <= 0:
+                print(f"budget of {a.budget_min:g} min used up, {len(todo) - i + 1} question(s) not asked", flush=True); break
         try:
-            r = ask(a.url.rstrip("/"), key, prompt(suite, it), a)
+            r = ask(a.url.rstrip("/"), key, prompt(suite, it, think), a, think=think, max_tokens=max_tokens,
+                    logprobs=suite == "mmlu_pro" and not think)
         except Exception as e:  # server restarted, phone lost, guard refused: stop, rerun resumes
             print(f"stopped at {it['id']}: {e}", flush=True); sys.exit(1)
         ok, got = grade(suite, it, r["content"])
-        row = {"id": it["id"], "suite": suite, "correct": bool(ok), "got": got,
-               "gold": it.get("answer", ""), **{k: v for k, v in r.items() if k != "content"},
+        row = {"id": qid(it, think), "suite": suite, "think": think, "correct": bool(ok), "got": got,
+               "gold": it.get("answer", ""), **{k: v for k, v in r.items() if k not in ("content", "first_top")},
                "answer_tail": r["content"][-300:], "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        if r["first_top"] is not None and suite == "mmlu_pro":
+            row["p_right"] = p_right(r["first_top"], it["answer"])
         open(out, "a").write(json.dumps(row) + "\n")
-        print(f"[{i}/{len(todo)}] {it['id']}: {'OK ' if ok else 'BAD'} got={got!r} gold={it.get('answer','')!r} "
-              f"{r['tokens']} tok {r['gen_tps']} tok/s {r['wall_s']}s {r['finish']}", flush=True)
+        print(f"[{i}/{len(todo)}] {row['id']}: {'OK ' if ok else 'BAD'} got={got!r} gold={it.get('answer','')!r} "
+              f"{r['tokens']} tok {r['gen_tps']} tok/s {r['wall_s']}s {r['finish']}"
+              + (f" P(right)={row['p_right']}" if "p_right" in row else ""), flush=True)
+    if a.fast:
+        print(f"fast check took {(time.time() - start - paused) / 60:.1f} min (+{paused // 60} min battery pause)", flush=True)
     summary([out])
 
 

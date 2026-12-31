@@ -10,3 +10,4 @@ captures/
 app/src/main/jniLibs/
 # Release artifacts copied out of the release worktree
 dist/
+__pycache__/

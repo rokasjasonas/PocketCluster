@@ -6,12 +6,29 @@ type, context, experts per token, llama.cpp tag, patches). Write the numbers int
 
 | What changed | Run |
 |---|---|
-| anything | `speed.py --label <run>` (≈2 min) |
+| anything | `speed.py --label <run>` (≈2 min) + `smart.py --fast --label <run>` (≤30 min) |
 | a setting (KV type, experts, threads, split, llama.cpp bump) | `speed.py` + `smart.py --quick --label <run>` (22 questions, ≈2–3 h on 2 phones) |
 | the model or quant | `speed.py` + `smart.py --label <run>` (58 questions, overnight) + the publisher's KLD table or `kld.sh` |
 
 `smart.py` resumes: a `--quick` run can be completed into a full one by rerunning it with the same
 label and no `--quick` (only the missing questions are asked).
+
+## The 30-minute check (`--fast`)
+
+A thinking answer costs 4–45 minutes on the phones, so a check that has to fit in half an hour asks
+almost everything with thinking **off** (greedy, `enable_thinking: false`) and takes a few tokens
+per answer (first baseline: ~25 min on 3 phones); the time goes into reading the prompts (~9 min for the 28 MMLU-Pro questions):
+
+- all 28 `mmlu_pro`, letter only, plus **P(right)**: the probability the model put on the right
+  letter (first token's top-10 logprobs). It is continuous, so it moves before accuracy does: a
+  damaged quant or a broken split lowers the model's confidence even where the argmax is still right.
+- all 20 `gsm8k`, final number only (mental arithmetic: a low score, but a stable one);
+- the first 3 `humaneval`, code without thinking;
+- one thinking-on question (`gsm8k-21`, ~1000 tokens) with whatever is left of the budget
+  (≤ 3000 tokens, skipped below 700), so a broken thinking template or reasoning parser still shows.
+
+It tells you whether a change broke something, not whether thinking got 3 % better: for that,
+`--quick` or the full set, overnight.
 
 ## Why these three
 
@@ -46,6 +63,7 @@ comparable on the same questions.
 ```sh
 cd scripts/eval
 ./speed.py --label 9b-iq4nl-v0.16
+./smart.py --fast --label 9b-iq4nl-v0.16-fast   # ≤30 min, thinking off but one question
 ./smart.py --quick --label 9b-iq4nl-v0.16       # results: ~/.local/share/pocketcluster/eval/<label>.jsonl
 ./smart.py --summary                             # table of every run so far
 KLD_BASE=9b-q8 ./kld.sh test ~/.cache/pocketcluster/models/Qwen3.5-9B-IQ4_NL.gguf 9b-iq4nl   # after: ./kld.sh base <Q8_0.gguf> 9b-q8
@@ -54,6 +72,11 @@ KLD_BASE=9b-q8 ./kld.sh test ~/.cache/pocketcluster/models/Qwen3.5-9B-IQ4_NL.ggu
 Battery: `smart.py` pauses before the next question while any phone is at 30 % or below and waits
 until it is back at 80 % (`--battery-floor`, `--battery-resume`; 0 = off). The Pixel 4 on the NAS's
 USB 2 port gets 500 mA and drained 100 → 59 % in 3 h of benchmark; idle, it charges.
+
+Stopping a run: `smart.py` streams, so killing it frees the phones within a chunk. A
+*non-streaming* client that disappears keeps the cluster busy until its answer is done (the host
+proxy only notices a gone client when a write to it fails); restart llama-server
+(`pkill -f 'llama-server .*--port 18081'`, the host reloads it in ~1.5 min) to free it.
 
 The guard holds requests while a phone is hot (`guard=true`): a long eval run waits instead of
 failing; after `guardWaitS` it stops with HTTP 503 and the rerun resumes.
