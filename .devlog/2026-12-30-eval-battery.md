@@ -156,3 +156,22 @@ simply always true and the watermark is the real limit.
 engram to the host's RAM. New `ModelLayout.lookupBytes` (part of input) is not charged to the
 coordinator. Dry run: NAS layers 0-3 (2.4 GB), Red Magic 4-26 (11.0 GB), Pixel 27-32, S22+ 33-37,
 S22 38-40 + output — fits with headroom everywhere.
+
+## 2026-12-31 12:53 — Qwen4-35B-A3B serves (attempt 4), and what it's worth
+
+Attempt 4 (v0.17.3, `hostMb=2500`, caps S22/S22+ 2800 and Pixel 3300 via the app's limitMb): READY
+after 603 s. Before that I aborted one load: the uncapped Pixel was planned 3737 / 3805 MB, and it has
+kernel-panicked near 3.9 GB before. First answer: "Vilnius" with thinking `The user asks: capital of
+Lithuania, one word. Answer: Vilnius.` — prompt 32 tok at 0.82 tok/s, gen 1.29 tok/s.
+`speed.py`: **prompt 5.55, gen 1.71 tok/s** (9B on 3 phones: 13.8 / 3.25).
+
+`smart.py --fast` first said P(right) = 0 on right answers: Qwen4 with thinking off answers `**J**`,
+and P(right) read the first token (`**`). Now it reads the first token that is an option letter after
+stripping markdown; the 9B's bare letters score as before. Killing the run mid-prompt freed the phones
+only when the prompt finished (`srv stop: cancel task` then `release`): streaming cancels at the next
+chunk, and there are no chunks while a prompt is read.
+
+Result (30.3 min): MMLU-Pro 11/28, P(right) 0.40 vs the 9B's 15/28, 0.49; GSM8K mental math 8/15 vs
+6/15. Overlapping intervals: with thinking off, the 35B MoE is not measurably smarter than the 9B, at
+half the speed. 6 of its 28 replies began explaining instead of answering. The open question is
+thinking-on quality.

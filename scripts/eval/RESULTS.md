@@ -3,6 +3,25 @@
 Newest first. Speed = `speed.py` warm run (≈700-token prompt, 128 tokens at temp 0). Smart =
 `smart.py` score with its 95 % interval (see README: ±12 points at 58 questions).
 
+## 2026-12-31 — Qwen4-35B-A3B UD-IQ4_NL, 4 phones + 2.4 GB on the NAS, 16K f16, -ub 128 (v0.17.3)
+
+Plan: NAS layers 0-3, Red Magic 6S Pro 4-26 (11 GB), Pixel 4 27-32 (cap 3300), S22+ 33-37 (cap 2800),
+S22 38-40 + output (cap 2800). Load 10 min. Flash attention is off (sparse-attention op not on RPC).
+
+Speed (`speed.py`, 708-token prompt, 1 run): **prompt 5.55 tok/s, generation 1.71 tok/s.** Short
+prompts (~200 tokens) read at only 1.7–7 tok/s: every 128-token batch is a round trip through 4 phones.
+
+`smart.py --fast` (30.3 min, budget hit: 28 MMLU-Pro + 15 of 20 GSM8K asked, no code / thinking part):
+
+| part | Qwen4 | 9B, same questions |
+|---|---|---|
+| mmlu_pro, no thinking | 11/28 = 39 % (24–58 %), **P(right) 0.40** | 15/28, P(right) 0.49 |
+| gsm8k, no thinking | 8/15 | 6/15 |
+
+With thinking off, Qwen4 is NOT measurably smarter than the 9B: the intervals overlap. 6 of its 28
+MMLU-Pro replies started explaining instead of giving a letter (cut off at 8 tokens). Its thinking-on
+quality is not measured yet; at 1.7 tok/s that is an overnight run.
+
 ## 2026-12-31 — 30-minute check (`smart.py --fast`), same model and phones (v0.17.1)
 
 First `--fast` baseline: 27.9 min with the first code prompt; ~25 min since the code questions
