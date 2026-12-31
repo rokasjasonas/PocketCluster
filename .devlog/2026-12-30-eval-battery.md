@@ -91,3 +91,32 @@ non-streaming request it sits in `c.responseCode` waiting for llama-server's hea
 when the whole answer is done, and has no way to see the client's socket close. Streaming requests
 are fine (the next chunk write fails → `c.disconnect()` → llama-server cancels). Fix: smart.py now
 streams; freeing the phones meant `pkill -f 'llama-server .*--port 18081'` (host reloaded in 79 s).
+
+## 2026-12-31 11:13 — fourth phone: Red Magic 6S Pro 16 GB, and a "severe" thermal status at 22 °C (v0.17.2)
+
+**It flapped first.** dmesg on the NAS: `usb 3-1.4: new high-speed USB device number 32 … Device not
+responding to setup address … device not accepting address 32, error -71`, 82 disconnects, 15 in 30 s.
+It was on a USB 2.0 hub (bus 3, port 1.4). Replugged straight into the NAS (bus 1 port 2) → stable.
+A watcher script waited for a stable nubia (19d2) device, mknod'ed its node into the container and
+waited for adb. First version ran `adb kill-server` in the loop — caught before it fired: that would
+have dropped every adb forward the running cluster uses. adb polls /dev/bus/usb by itself.
+
+**The phone:** NX669J, firmware NX669S_ENCommon_V4.15, Android 11, MemTotal 15.2 GB (12.3 GB free
+idle, **13.2 GB after the squeeze**), 225 GB free storage, CPU max 2.995 GHz (SD888+), adb serial
+`0123456789ABCDEF` (placeholder), charging at 900 mA on USB 2. The host grew to 4 phones by itself
+(`grow: new phone 0123456789ABCDEF`): **23,645 MB usable** (3 phones: 11,852). The Red Magic alone
+lends 11.5 GB.
+
+**Qwen4-35B-A3B fits now** (dry run on the real post-squeeze numbers, `plan --assume 13204,4192,5243,4752`):
+needs 20,627 MB of 23,997 MB usable at 32K context, Red Magic layers 0-20 (10 GB), then 6/7/7 layers on
+the others. Gotcha: `--assume` takes *available* MB, not budgets — passing the plan's budget numbers
+subtracted the 8 % + 300 MB twice and said "DOES NOT FIT" by 76 MB.
+
+**Then the guard held everything:** `guard: new requests wait — Nubia NX669J (CDEF) 22.0°C, thermal
+status 3`. `dumpsys thermalservice`: `Thermal Status: 3`, but every CPU/GPU/battery/skin sensor had
+`mStatus=0`; the one at 3 was `Temperature{mValue=4.185, mType=6, mName=vbat, mStatus=3}` — type 6 is
+a BCL (battery current limit) *voltage* sensor, and 4.19 V is a normal, charging battery. PowerManager
+reports the worst status of all HAL sensors, so a mis-tuned voltage threshold looks like overheating.
+Fix: when a phone reports ≥ 2, the host re-reads `dumpsys thermalservice` over adb (at most once a
+minute) and takes the worst status of temperature types only (0 CPU, 1 GPU, 2 battery, 3 skin, 9 NPU).
+Test fixture = the real dump.
