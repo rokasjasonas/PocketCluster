@@ -175,3 +175,42 @@ Result (30.3 min): MMLU-Pro 11/28, P(right) 0.40 vs the 9B's 15/28, 0.49; GSM8K 
 6/15. Overlapping intervals: with thinking off, the 35B MoE is not measurably smarter than the 9B, at
 half the speed. 6 of its 28 replies began explaining instead of answering. The open question is
 thinking-on quality.
+
+## 2026-12-31 14:47 — Qwen4 speed: the disk was the bottleneck (v0.18.0)
+
+Task: "Qwen4, try to improve speed." Baseline 5.55 prompt / 1.71 gen tok/s on 4 phones.
+
+**What the box was doing during generation:** phones mostly idle (Red Magic rpc-server ~112 % CPU, the
+others 25–50 %). The NAS's llama-server was at 15–31 % CPU with **10.7 % iowait**, reading ~1 MB/s.
+That was mmap page faults: Qwen4's 11.5 GB engram (`per_layer_token_embd`) stays in the mmapped file on
+the host, and llama.cpp gathers a few rows of it for every token. Cold, every row is a random read
+from a ZFS pool on HDDs.
+
+**Fix, first by hand:** one sequential read so ZFS's ARC holds the file:
+
+```sh
+dd if=Qwen4-35B-A3B-UD-IQ4_NL-00002-of-00002.gguf of=/dev/null bs=16M   # 109 s cold, 12 s the second time
+```
+
+→ 8.66 / 2.48 tok/s. Then as code (v0.18.0): `Gguf.readOne` now returns each tensor's data offset,
+and `Warm.lookupRanges` picks the byte ranges of the lookup tensors (so a single-file model with the
+table inside would work too). After READY, a background thread reads those ranges in 16 MB chunks.
+Log: `warmed the 11.5 GB lookup table in 101s`. `speed.py` run 2: **9.18 / 2.50**. Run 1, the first
+request after load, was still 6.1 / 1.7.
+
+**A mistake worth writing down:** I "tested" `-nkvo` by adding it to host.properties and killing
+llama-server, and measured 5.57 / 1.88. `pgrep -af llama-server` later showed no `-nkvo`. hostd reads
+its config once at start, so the restart reused the old arguments. The "gain" was just the page
+cache. Check the real command line before you believe a number.
+
+**The rabbit hole that wasn't:** llama-server logs `Flash Attention over K/V rows not supported, set
+to disabled`. In b13468 Qwen4's sparse-attention row picker is a `GGML_OP_CUSTOM` op whose op params
+carry a pointer to its id string ("ggml_internal_top_k_rows"). The RPC server refuses every custom op,
+because those pointers mean nothing on another machine. I expected that to cost a host round trip on
+every attention layer and planned an RPC patch (map the id to an index). Then I measured: every phone
+does ~2 graph steps/s at ~2–2.5 tok/s, about one per token. With K/V rows off, llama.cpp builds the
+mask with `ggml_top_k_mask`, an ordinary op the phones run. No bounce, so the patch would only save
+attention compute at long contexts. And `-nkvo` (KV + attention on the NAS) would have *added* the
+round trips I was trying to remove.
+
+What's left: ~400 ms per token over 5 devices in a chain over adb.

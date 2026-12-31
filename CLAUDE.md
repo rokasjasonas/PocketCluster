@@ -178,13 +178,16 @@ phones are workers — see `host/README.md`.
 - Qwen4 over RPC: its sparse-attention row picker (`qsa_top_k_rows`) is a GGML_OP_CUSTOM op, internal
   id "ggml_internal_top_k_rows". Its op params hold a client pointer (the id string), so the RPC server
   refuses every CUSTOM op by design (`rpc_op_has_client_pointers`). The picker runs on the host, the
-  layer's device differs, and `resolve_fused_ops` disables "Flash Attention over K/V rows": attention
-  covers the whole cache with a dense mask. Plain FA stays on. Running it on the phones would need an
-  RPC protocol patch (map internal ids to an index), which is not done. Run Qwen4 with ctx 16384, kv f16,
+  layer's device differs, and `resolve_fused_ops` disables "Flash Attention over K/V rows". Then
+  `sel_group` = 0 and the mask comes from `ggml_top_k_mask`, a normal op the phones run: no host round
+  trip per layer (≈1 graph step per phone per token), but each attention layer covers the whole cache.
+  Plain FA stays on. Enabling K/V rows would only save attention compute past ~2K cells, and it needs
+  an RPC patch on BOTH sides (host = official x64 build), so it is not done. Never `-nkvo`: KV and
+  attention on the host would add those round trips. Run Qwen4 with ctx 16384, kv f16,
   `extraArgs=-ub 128` (32K/q8_0 got the S22+ killed at warmup).
 - The engram is read per token from the mmapped file on the host. Cold on ZFS/HDD that is random disk
   reads: 5.55 / 1.71 tok/s. After one sequential read of the table (`Warm`, `warmLookup=true`, runs
-  in the background after READY, 109 s cold / 12 s from the ARC) it is 8.66 / 2.48.
+  in the background after READY, 101–109 s cold / 12 s from the ARC) it is 9.18 / 2.50 (v0.18.0).
 - The host reads host.properties ONCE at start: killing llama-server makes hostd restart it with the
   OLD args. Restart hostd itself after a config change.
 - Samsung `protect_battery`: One UI 7 = 0/1; One UI 8 = mode (3 basic default); 1 = hold at 80 %.

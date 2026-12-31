@@ -3,10 +3,31 @@
 Newest first. Speed = `speed.py` warm run (≈700-token prompt, 128 tokens at temp 0). Smart =
 `smart.py` score with its 95 % interval (see README: ±12 points at 58 questions).
 
+## 2026-12-31 — Qwen4, engram warmed after load (v0.18.0)
+
+Same model, phones and settings as below (S22 now 37-40 + output). The host reads the 11.5 GB
+`per_layer_token_embd` once after READY (`warmLookup`, 101 s here), then serves from the file cache.
+
+| | prompt tok/s | gen tok/s |
+|---|---|---|
+| v0.17.3, engram cold | 5.55 | 1.71 |
+| manual `dd` warm-up, same server | 8.66 | 2.48 |
+| **v0.18.0, automatic warm-up (run 2)** | **9.18** | **2.50** |
+| v0.18.0, run 1 (first request after load) | 6.10 | 1.70 |
+| 10-token prompt, 200 tokens | 1.32 | 1.99 |
+
+Smart: not re-run. The weights, arguments and math are unchanged; only the disk cache is.
+
+During generation each phone makes ~2 graph steps/s (`/status` stepsPerSec), about one per token:
+with "K/V rows" off, the sparse mask comes from `ggml_top_k_mask`, which the phones run themselves,
+so attention does not bounce to the host per layer. `-nkvo` would ADD those bounces (KV + attention
+on the NAS): not used. Note: an earlier "-nkvo 5.57 / 1.88" was never -nkvo. hostd reads
+host.properties only at start, and killing llama-server reloaded the old arguments.
+
 ## 2026-12-31 — Qwen4-35B-A3B UD-IQ4_NL, 4 phones + 2.4 GB on the NAS, 16K f16, -ub 128 (v0.17.3)
 
 Plan: NAS layers 0-3, Red Magic 6S Pro 4-26 (11 GB), Pixel 4 27-32 (cap 3300), S22+ 33-37 (cap 2800),
-S22 38-40 + output (cap 2800). Load 10 min. Flash attention is off (sparse-attention op not on RPC).
+S22 38-40 + output (cap 2800). Load 10 min. Flash attention is on; only its "K/V rows" variant is off (row picker not on RPC).
 
 Speed (`speed.py`, 708-token prompt, 1 run): **prompt 5.55 tok/s, generation 1.71 tok/s.** Short
 prompts (~200 tokens) read at only 1.7–7 tok/s: every 128-token batch is a round trip through 4 phones.
