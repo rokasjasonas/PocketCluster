@@ -115,3 +115,36 @@ object ChargeLimit {
         else -> Result.UNSUPPORTED
     }
 }
+
+/**
+ * Which sensor raised a phone's thermal status, from `dumpsys thermalservice`.
+ *
+ * PowerManager's status is the worst status of ANY thermal-HAL sensor, and not all of them are
+ * temperatures. A Red Magic 6S Pro (Android 11) reported status 3 "severe" at 22 °C: the culprit was
+ * `vbat` (type 6, battery-current-limit voltage) at a normal 4.19 V flagged status 3, while every CPU,
+ * GPU, battery and skin sensor was at status 0. The guard would hold the whole cluster forever. So when
+ * a phone reports status ≥ 2, the host reads the HAL sensors and goes by the temperature ones.
+ */
+object ThermalDump {
+    data class Sensor(val name: String, val type: Int, val value: Double, val status: Int)
+
+    /** android.os.Temperature types that are temperatures (CPU, GPU, battery, skin, NPU). */
+    private val HEAT_TYPES = setOf(0, 1, 2, 3, 9)
+    private val LINE = Regex("""Temperature\{mValue=(-?[\d.]+), mType=(\d+), mName=([^,]+), mStatus=(\d+)\}""")
+
+    /** Sensors under "Current temperatures from HAL" (live values; the cached list above can be stale). */
+    fun parse(dump: String): List<Sensor> {
+        val live = dump.substringAfter("Current temperatures from HAL", "").substringBefore("Current cooling devices")
+        return LINE.findAll(live).map { m ->
+            val (v, t, n, s) = m.destructured
+            Sensor(n.trim(), t.toInt(), v.toDouble(), s.toInt())
+        }.toList()
+    }
+
+    /** Worst status among temperature sensors, or null when the dump has none (keep the phone's own). */
+    fun heatStatus(sensors: List<Sensor>): Int? = sensors.filter { it.type in HEAT_TYPES }.maxOfOrNull { it.status }
+
+    /** Non-temperature sensors at or above [min], e.g. "vbat 4.185 (status 3)". */
+    fun others(sensors: List<Sensor>, min: Int) =
+        sensors.filter { it.type !in HEAT_TYPES && it.status >= min }.joinToString { "${it.name} ${it.value} (status ${it.status})" }
+}

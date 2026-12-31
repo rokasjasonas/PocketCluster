@@ -159,6 +159,13 @@ phones are workers — see `host/README.md`.
   swipe lock covering the app had the same effect (focus = NotificationShade). `Supervisor.recheckWorkers`
   (every 30 s while serving) brings the app back; if the worker follows it, the phone is kept awake
   (`Adb.keepAppOnScreen`: `svc power stayon usb`, brightness 1, swipe lock off). 3 phones: 13.9 / 3.29 tok/s.
+- PowerManager's thermal status is the worst of ALL thermal-HAL sensors, not only temperatures. Red Magic
+  6S Pro (Android 11, NX669J): status 3 "severe" at 22 °C from `vbat` (type 6, a battery-voltage BCL
+  sensor) at 4.19 V flagged status 3 → the guard held the cluster. The host now re-reads
+  `dumpsys thermalservice` (live "Current temperatures from HAL" list) when a phone reports ≥ 2 and
+  uses only types 0/1/2/3/9 (CPU, GPU, battery, skin, NPU): `ThermalDump`.
+- The Red Magic's adb serial is the generic `0123456789ABCDEF` (shown as "(CDEF)"); a second phone with
+  the same placeholder serial would collide in adb.
 - Samsung `protect_battery`: One UI 7 = 0/1; One UI 8 = mode (3 basic default); 1 = hold at 80 %.
 - USB in the container: after a NAS reboot or a replug onto another bus, `/dev/bus/usb/<bus>/<dev>`
   must be created inside cloudcli (`mknod -m 0666 … c 189 <(bus-1)*128+dev-1>`), then `adb kill-server`.
