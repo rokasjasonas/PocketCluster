@@ -297,7 +297,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
             for (ph in planned.values) {
                 val gone = devs.none { it.serial == ph.serial && it.ready }
                 val s = if (gone) null else status(ph.statusPort)
-                s?.let { readings += Guard.Reading.of(ph.name, it) }
+                s?.let { readings += heatOnly(ph, Guard.Reading.of(ph.name, it)) }
                 val bad = s == null || s.optString("role") != "worker"
                 misses[ph.serial] = if (bad) (misses[ph.serial] ?: 0) + 1 else 0
                 if (gone || misses.getValue(ph.serial) >= 5) {
@@ -315,6 +315,31 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
                 if (idleTicks >= 2) { stopServer(); return "grow: new phone ${fresh.joinToString { it.serial }}" }
             }
         }
+    }
+
+    /** serial → (time read, temperature-sensor status) from `dumpsys thermalservice`, see [ThermalDump]. */
+    private val heatChecked = HashMap<String, Pair<Long, Int?>>()
+    private val heatLogged = HashSet<String>()
+
+    /**
+     * A thermal status ≥ 2 is checked against the phone's temperature sensors (at most once a
+     * minute per phone): a battery-voltage sensor can raise the status on a cool phone.
+     */
+    private fun heatOnly(ph: Phone, r: Guard.Reading): Guard.Reading {
+        if (r.thermal < Guard.THERMAL_MODERATE) return r
+        val now = System.currentTimeMillis()
+        val cached = heatChecked[ph.serial]?.takeIf { now - it.first < 60_000 }
+        val heat = cached?.second ?: runCatching {
+            val sensors = ThermalDump.parse(adb.shell(ph.serial, "dumpsys thermalservice", timeoutS = 10))
+            ThermalDump.heatStatus(sensors).also { h ->
+                heatChecked[ph.serial] = now to h
+                if (h != null && h < r.thermal && heatLogged.add(ph.serial)) log(
+                    "${ph.name}: thermal status ${r.thermal} comes from ${ThermalDump.others(sensors, r.thermal).ifEmpty { "a non-temperature sensor" }}, " +
+                        "not heat — the guard goes by its temperature sensors (worst status $h)",
+                )
+            }
+        }.getOrNull()
+        return if (heat != null && heat < r.thermal) r.copy(thermal = heat) else r
     }
 
     // ---- server helpers ----

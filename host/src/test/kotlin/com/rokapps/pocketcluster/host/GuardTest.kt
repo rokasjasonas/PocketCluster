@@ -90,4 +90,25 @@ class GuardTest {
         assertEquals(off.port, off.serverPort)
         assertEquals(45.0, off.guardHotC, 0.0)
     }
+
+    @Test fun redMagicVoltageSensorIsNotHeat() {
+        // Real dump: PowerManager said status 3 at 22 °C because vbat (type 6) is flagged status 3.
+        val dump = javaClass.getResource("/thermalservice-redmagic6spro.txt")!!.readText()
+        val sensors = ThermalDump.parse(dump)
+        assertTrue(sensors.any { it.name == "vbat" && it.type == 6 && it.status == 3 })
+        assertTrue(sensors.any { it.name == "CPU7" && it.type == 0 })
+        assertEquals(0, ThermalDump.heatStatus(sensors))
+        assertTrue(ThermalDump.others(sensors, 3).startsWith("vbat "))
+    }
+
+    @Test fun hotSkinSensorStillCounts() {
+        val dump = """
+            Current temperatures from HAL:
+            	Temperature{mValue=4.185, mType=6, mName=vbat, mStatus=3}
+            	Temperature{mValue=47.5, mType=3, mName=skin, mStatus=2}
+            Current cooling devices from HAL:
+        """.trimIndent()
+        assertEquals(2, ThermalDump.heatStatus(ThermalDump.parse(dump)))
+        assertNull(ThermalDump.heatStatus(ThermalDump.parse("no HAL here")))
+    }
 }
