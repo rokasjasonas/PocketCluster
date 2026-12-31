@@ -20,6 +20,8 @@ object Gguf {
         val meta: Map<String, Any>,
         /** Tensor name → bytes. */
         val tensors: Map<String, Long>,
+        /** Tensor name → where its data starts in its file (only from [readOne]; [read] merges parts). */
+        val starts: Map<String, Long> = emptyMap(),
     ) {
         val arch: String get() = meta["general.architecture"] as? String ?: ""
         fun num(key: String): Long? = (meta["$arch.$key"] as? Number)?.toLong()
@@ -71,11 +73,13 @@ object Gguf {
         val dataSize = file.length() - dataStart
         val order = offsets.indices.sortedBy { offsets[it] }
         val sizes = LinkedHashMap<String, Long>()
+        val starts = LinkedHashMap<String, Long>()
         order.forEachIndexed { k, i ->
             val end = if (k + 1 < order.size) offsets[order[k + 1]] else dataSize
             sizes[names[i]] = (end - offsets[i]).coerceAtLeast(0)
+            starts[names[i]] = dataStart + offsets[i]
         }
-        Header(meta, sizes)
+        Header(meta, sizes, starts)
     }
 
     private class CountingInput(private val inner: InputStream) : InputStream() {
@@ -157,6 +161,9 @@ data class ModelLayout(
     fun kvBytes(ctx: Int, layer: Int, type: KvType): Long = (kvElemsPerToken.getOrElse(layer) { 0 } * ctx * type.bytesPerElem).toLong()
 
     companion object {
+        /** Input tables llama.cpp reads a few rows of per token from the mmapped file (see [lookupBytes]). */
+        val LOOKUP_TENSORS = setOf("per_layer_token_embd.weight")
+
         private val blk = Regex("""^blk\.(\d+)\.""")
 
         fun from(h: Gguf.Header): ModelLayout {
@@ -175,7 +182,7 @@ data class ModelLayout(
                     // (LLM_TENSOR_LAYER_INPUT, GET_ROWS): llama.cpp keeps it with token_embd on the
                     // coordinator's CPU, so it must not count against any worker.
                     name == "token_embd.weight" -> input += size
-                    name == "per_layer_token_embd.weight" -> { input += size; lookup += size }
+                    name in LOOKUP_TENSORS -> { input += size; lookup += size }
                     name.startsWith("output.") -> { output += size; if (name == "output.weight") { tiedOutput = false; outputWeight = size } }
                     else -> output += size // output_norm and other small globals go with the output layer
                 }

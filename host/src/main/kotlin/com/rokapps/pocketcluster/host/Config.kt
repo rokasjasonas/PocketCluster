@@ -32,6 +32,8 @@ data class Config(
     val emulators: Boolean = false,
     /** Restart onto a newly plugged phone once the server is idle. */
     val autoGrow: Boolean = true,
+    /** Read a model's mmapped lookup tables once after it loads, so tokens don't wait on the disk ([Warm]). */
+    val warmLookup: Boolean = true,
     val extraArgs: List<String> = emptyList(),
     /** `slim`: agent-harness requests get a short system prompt and no tools (see [PromptMode]). */
     val prompt: PromptMode = PromptMode.FULL,
@@ -91,6 +93,7 @@ data class Config(
                 llamaDir = s("llamaDir")?.let(::path),
                 emulators = s("emulators")?.toBoolean() ?: d.emulators,
                 autoGrow = s("autoGrow")?.toBoolean() ?: d.autoGrow,
+                warmLookup = s("warmLookup")?.toBoolean() ?: d.warmLookup,
                 extraArgs = s("extraArgs")?.split(Regex("\\s+"))?.filter { it.isNotEmpty() } ?: d.extraArgs,
                 prompt = s("prompt")?.let(PromptMode::parse) ?: d.prompt,
                 promptFile = s("promptFile")?.let(::path),
@@ -105,7 +108,7 @@ data class Config(
 
         val KEYS = setOf(
             "model", "modelsDir", "ctx", "kv", "split", "listen", "port", "apiKeyFile", "alias",
-            "hostMb", "outputOnHost", "squeeze", "squeezeFloorMb", "threads", "llamaDir", "emulators", "autoGrow", "extraArgs", "prompt", "promptFile",
+            "hostMb", "outputOnHost", "squeeze", "squeezeFloorMb", "threads", "llamaDir", "emulators", "autoGrow", "warmLookup", "extraArgs", "prompt", "promptFile",
             "guard", "guardHotC", "guardResumeC", "guardLowPct", "guardWaitS", "chargeLimit",
         )
     }

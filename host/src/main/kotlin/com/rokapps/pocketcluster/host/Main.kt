@@ -23,7 +23,7 @@ Settings (~/.config/pocketcluster/host.properties, or --key value):
   squeeze=true  squeezeFloorMb=400  (before planning: close background apps, compact, one memory pulse)
   guard=true  guardHotC=43  guardResumeC=39  guardLowPct=15  guardWaitS=900  (new requests wait while a phone is hot or flat)
   chargeLimit=true  (switch on the phone's own battery protection where adb can: Samsung)
-  llamaDir=...  emulators=false  autoGrow=true  extraArgs="..."
+  llamaDir=...  emulators=false  autoGrow=true  warmLookup=true  extraArgs="..."
   prompt=full|slim  (slim: coding-agent requests get a short system prompt and no tools; llama-server
                      then listens on port+1 behind this host)   promptFile=<own system prompt>
 """

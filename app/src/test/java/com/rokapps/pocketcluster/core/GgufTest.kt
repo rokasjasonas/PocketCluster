@@ -11,7 +11,7 @@ import java.nio.ByteOrder
 
 class GgufTest {
     /** Minimal GGUF v3 writer: metadata (u32 / string / numeric array / string array) + tensors of given byte sizes. */
-    private fun writeGguf(file: File, meta: List<Pair<String, Any>>, tensors: List<Pair<String, Long>>, align: Int = 32) {
+    private fun writeGguf(file: File, meta: List<Pair<String, Any>>, tensors: List<Pair<String, Long>>, align: Int = 32, fill: Boolean = false) {
         val out = ByteArrayOutputStream()
         fun le(v: Long, n: Int) { val b = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array(); out.write(b, 0, n) }
         fun str(s: String) { val b = s.toByteArray(); le(b.size.toLong(), 8); out.write(b) }
@@ -32,7 +32,12 @@ class GgufTest {
             offset += (size + align - 1) / align * align
         }
         while (out.size() % align != 0) out.write(0)
-        out.write(ByteArray(offset.toInt()))
+        val data = ByteArray(offset.toInt())
+        if (fill) { // tensor i's bytes are all i+1, so a test can see where each one starts and ends
+            var o = 0
+            tensors.forEachIndexed { i, (_, size) -> data.fill((i + 1).toByte(), o, o + size.toInt()); o += ((size + align - 1) / align * align).toInt() }
+        }
+        out.write(data)
         file.writeBytes(out.toByteArray())
     }
 
@@ -72,6 +77,24 @@ class GgufTest {
             // 2 KV heads × (32 + 32) head dims
             assertEquals(List(4) { 128L }, l.kvElemsPerToken)
             assertEquals(128L * 1000 * 2, l.kvBytes(1000, 0, KvType.F16))
+        } finally { f.delete() }
+    }
+
+    @Test fun `readOne gives where each tensor's data starts in the file`() {
+        val f = File.createTempFile("starts", ".gguf")
+        try {
+            val tensors = listOf("token_embd.weight" to 100L, "per_layer_token_embd.weight" to 300L, "output_norm.weight" to 7L)
+            writeGguf(f, listOf("general.architecture" to "qwen4exp", "general.alignment" to 64), tensors, align = 64, fill = true)
+            val h = Gguf.readOne(f)
+            val bytes = f.readBytes()
+            tensors.forEachIndexed { i, (name, size) ->
+                val start = h.starts.getValue(name).toInt()
+                assertEquals(0, start % 64)
+                assertEquals((i + 1).toByte(), bytes[start])
+                assertEquals((i + 1).toByte(), bytes[start + size.toInt() - 1])
+            }
+            assertTrue(Gguf.read(listOf(f)).starts.isEmpty()) // merged parts: offsets would be ambiguous
+            assertEquals(setOf("per_layer_token_embd.weight"), ModelLayout.LOOKUP_TENSORS)
         } finally { f.delete() }
     }
 
