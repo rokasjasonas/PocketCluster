@@ -163,7 +163,9 @@ object Planner {
         // the coordinator, the output layer on the last device.
         fun fixed(d: Device, last: Boolean): Long {
             var b = COMPUTE_MB * MB
-            if (d.isLocal) b += layout.inputBytes + draftBytes + HOST_COMPUTE_MB * MB
+            // The mmapped lookup table (Qwen4's 11.5 GB engram) is read a few rows per token: page
+            // cache, not RAM. Charging it made any hostMb > 0 "OVERLOADED" for Qwen4.
+            if (d.isLocal) b += layout.inputBytes - layout.lookupBytes + draftBytes + HOST_COMPUTE_MB * MB
             if (last) b += layout.outputBytes
             return b
         }

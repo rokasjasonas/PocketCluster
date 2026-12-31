@@ -166,6 +166,19 @@ phones are workers — see `host/README.md`.
   uses only types 0/1/2/3/9 (CPU, GPU, battery, skin, NPU): `ThermalDump`.
 - The Red Magic's adb serial is the generic `0123456789ABCDEF` (shown as "(CDEF)"); a second phone with
   the same placeholder serial would collide in adb.
+- Samsung lmkd kills by watermark long before MemAvailable runs out: its "swap is low" test is
+  always true (S22: SwapTotal 4 GB, threshold read 6.2 GB), so `Reclaim 'com.rokapps.pocketcluster'
+  … low/min watermark is breached and swap is low` hits the app (adj 200) and its phantom child, the
+  worker, as soon as free RAM touches the watermark. Qwen4 at warmup: S22+ died at 3.7 GB planned,
+  S22 at 3.3 GB. Cap Samsungs with the app's own limitMb (shared_prefs/cluster.xml, `run-as`) — 2.8 GB
+  held. MemAvailable-based budgets are fine for the 9B (≤ 2.3 GB per phone).
+- The worker's tensor cache (`files/cache`, rpc-server `-c`) never evicts: after a few Qwen4 splits the
+  S22 had 21 GB of it and 36 KB free, and its worker "did not come up". Check `df /data` and clear
+  `run-as com.rokapps.pocketcluster rm -rf files/cache/*` when a worker won't start. No size cap yet.
+- Qwen4 over RPC: its sparse attention ("Flash Attention over K/V rows", indexer top-k 2048) has no RPC
+  implementation in b13468 → runs on the host and llama.cpp turns FA OFF for the model. Without FA the
+  attention scratch is ctx × ubatch × 16 heads × 4 B per phone (~1.3 GB at 32K/512) and q8_0 V cache is
+  not allowed: run Qwen4 with ctx 16384, kv f16, `extraArgs=-ub 128`.
 - Samsung `protect_battery`: One UI 7 = 0/1; One UI 8 = mode (3 basic default); 1 = hold at 80 %.
 - USB in the container: after a NAS reboot or a replug onto another bus, `/dev/bus/usb/<bus>/<dev>`
   must be created inside cloudcli (`mknod -m 0666 … c 189 <(bus-1)*128+dev-1>`), then `adb kill-server`.
