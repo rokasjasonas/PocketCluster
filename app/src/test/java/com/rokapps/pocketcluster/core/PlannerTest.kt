@@ -207,4 +207,13 @@ class ExactPlannerTest {
         assertEquals(4000L * 92 / 100 - Planner.LOCAL_RESERVE_MB, Planner.usableMb(4000, true))
         assertEquals(0L, Planner.usableMb(200, false))
     }
+
+    @Test fun `an mmapped lookup table is not charged to the coordinator`() {
+        val mb = 1024L * 1024
+        // 4 layers of 500 MB, a 50 MB token_embd and an 11.5 GB engram (lookupBytes) on the host.
+        val layout = ModelLayout(List(4) { 500 * mb }, 10 * mb, 50 * mb + 11_500 * mb, List(4) { 0L }, lookupBytes = 11_500 * mb)
+        val plan = Planner.plan(listOf(local(2500), worker(1, 2500)), layout, Planner.Options(ctx = 4096))
+        assertTrue(plan.fits)
+        assertTrue(plan.shares.none { it.overloaded })
+    }
 }

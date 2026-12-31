@@ -144,6 +144,12 @@ data class ModelLayout(
     val arch: String = "",
     /** Bytes of `output.weight` alone (part of [outputBytes]); 0 when the output is tied to token_embd. */
     val outputWeightBytes: Long = 0,
+    /**
+     * Bytes of memory-mapped lookup tables (part of [inputBytes]): Qwen4's `per_layer_token_embd`.
+     * llama.cpp reads a few rows of it per token straight from the mmapped file, so it costs the
+     * coordinator page cache, not RAM, and is not charged to its budget ([Planner]).
+     */
+    val lookupBytes: Long = 0,
 ) {
     val nLayers get() = layerBytes.size
     val totalBytes get() = layerBytes.sum() + outputBytes + inputBytes
@@ -158,6 +164,7 @@ data class ModelLayout(
             val layers = LongArray(n)
             var output = 0L
             var input = 0L
+            var lookup = 0L
             var tiedOutput = true
             var outputWeight = 0L
             for ((name, size) in h.tensors) {
@@ -167,7 +174,8 @@ data class ModelLayout(
                     // Qwen4's 11.5 GB "engram" (per-layer n-gram table) is an input-layer lookup
                     // (LLM_TENSOR_LAYER_INPUT, GET_ROWS): llama.cpp keeps it with token_embd on the
                     // coordinator's CPU, so it must not count against any worker.
-                    name == "token_embd.weight" || name == "per_layer_token_embd.weight" -> input += size
+                    name == "token_embd.weight" -> input += size
+                    name == "per_layer_token_embd.weight" -> { input += size; lookup += size }
                     name.startsWith("output.") -> { output += size; if (name == "output.weight") { tiedOutput = false; outputWeight = size } }
                     else -> output += size // output_norm and other small globals go with the output layer
                 }
@@ -193,6 +201,7 @@ data class ModelLayout(
                 vocabSize = h.arrayLen("tokenizer.ggml.tokens") ?: 0,
                 arch = h.arch,
                 outputWeightBytes = outputWeight,
+                lookupBytes = lookup,
             )
         }
     }
