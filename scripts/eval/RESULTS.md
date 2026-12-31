@@ -3,6 +3,32 @@
 Newest first. Speed = `speed.py` warm run (≈700-token prompt, 128 tokens at temp 0). Smart =
 `smart.py` score with its 95 % interval (see README: ±12 points at 58 questions).
 
+## 2026-12-31 — Qwen4: where each token's time goes (`rpcproxy.py` + `device_times.py`)
+
+A timing TCP proxy sat between llama-server and the four phones' RPC ports. Same split as hostd
+(45,12,10,9), engram warm, 60 generated tokens, second run: **385 ms/token** traced (433 untraced through
+the proxy; production 400). Busy = last request chunk → first reply, so one USB round trip included.
+
+| device | layers | busy ms/token | ≈ ms/layer |
+|---|---|---|---|
+| Red Magic 6S Pro | 4-26 (23) | **193 (50 %)** | ~8 |
+| Pixel 4 | 27-32 (6) | 39 | ~5 |
+| Galaxy S22+ | 33-37 (5) | 38 | ~5.5 |
+| Galaxy S22 | 38-40 + output | 79 | output matrix ≈ 50 |
+| NAS (0-3, engram, sampling) + transfers | 4 | 35 | — |
+
+The first traced run (engram not yet back in the page cache) had 303 ms of "host + gaps": the cold table
+again. Why the Red Magic is the slowest per layer: its gold cluster (cpu4-6, A78) is capped at
+1209 of 2419 MHz (`scaling_max_freq`) by Nubia's "normal" thermal profile (the prime core and the A55s run
+at full clock). Its worker runs 4 threads (rpc-server default, no `-t`).
+
+What a fifth phone would do: an S22-class phone (~5.5 ms/layer) taking ~7 layers off the Red Magic saves
+~7 × 2.5 ≈ 18 ms, minus one more hop (~10–15 ms): ≈ nothing. Lifting the Red Magic's cap to ~5 ms/layer
+would save ~75 ms/token (~+25 %), for free.
+
+Also seen: a llama-server started without hostd's prepare + keep-on-screen lost the S22+ worker at warmup
+twice (lmkd, `oom_score_adj 200`, low watermark): 2685 of 2800 MB is right at its limit.
+
 ## 2026-12-31 — Qwen4, engram warmed after load (v0.18.0)
 
 Same model, phones and settings as below (S22 now 37-40 + output). The host reads the 11.5 GB

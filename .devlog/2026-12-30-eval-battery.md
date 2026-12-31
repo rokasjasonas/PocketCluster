@@ -214,3 +214,35 @@ attention compute at long contexts. And `-nkvo` (KV + attention on the NAS) woul
 round trips I was trying to remove.
 
 What's left: ~400 ms per token over 5 devices in a chain over adb.
+
+## 2026-12-31 16:45 — "Would one more device help?" — measured per phone
+
+There's no strace and no ptrace in this container, and the RPC client's `done in X ms` debug lines
+don't say which endpoint they're for. So I put a ~70-line asyncio TCP proxy (`scripts/eval/rpcproxy.py`)
+between llama-server and the adb-forwarded RPC ports (listen on port + 10000). It logs (time, port,
+direction, bytes) while a flag file exists. `device_times.py` streams a reply, turns tracing on after the
+first token, traces 60 tokens, and counts each phone's "busy" time: last request chunk to first reply.
+
+Getting a manual server up took three tries. Without hostd, the S22+ worker was killed at warmup
+twice: `Reclaim 'com.rokapps.pocketcluster' … oom_score_adj 200 … low watermark is breached`. The
+first time there was no squeeze. The second time there was a squeeze (via `pocketcluster-host plan`),
+but the app was behind the lock screen. The third time I used `wm dismiss-keyguard` + `am start`, and the
+worker had adj 0 and CPUs 0-7. 2685 of 2800 MB planned is right at the edge.
+
+Result (warm): 385 ms/token. Red Magic **193** (23 layers), Pixel 39 (6), S22+ 38 (5), S22 79 (3 +
+output), NAS + all transfers 35. The first run had 303 ms of "host": the table had dropped out of the
+page cache again.
+
+The surprise: the newest SoC is the slowest per layer (~8 ms vs the Pixel 4's ~5).
+
+```
+cpu4 cur 710400 max 1209600 hw 2419200     # A78 gold cluster, capped at half
+cpu7 cur 844800 max 2995200 hw 2995200     # X1 prime, full
+```
+
+Nubia ships `thermal-mode-0X-0Y.conf` profiles per "scene" (NORMAL / PERF / game). The cap isn't the ZTE
+power-saving profile: flipping `zte_Powersaving_Profile_isactive` to 0 changed nothing, so I set it
+back. Without root, `scaling_max_freq` can't be written.
+
+So the answer to "would one more device help" is: barely. A phone at ~5.5 ms/layer that takes ~7
+layers off the Red Magic saves ~18 ms and adds a hop of ~10–15 ms. Uncapping the Red Magic would be worth ~+25 %.
