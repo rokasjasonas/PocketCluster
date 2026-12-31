@@ -68,3 +68,26 @@ works checks every planned worker every 30 s while serving; if bringing the app 
 cores, that phone is kept awake from then on (log: `worker had dropped to CPUs 0-2 with its app
 (Android 16 moves it along) — keeping the app on screen`, 10 s after READY). Result: **13.86 / 3.29
 tok/s on 3 phones** (2 phones: 14.09 / 2.93).
+
+## 2026-12-31 — a 30-minute smartness check (`smart.py --fast`)
+
+The full 58-question run started at 07:15 with a 16384-token budget: 5 GSM8K answers in 1 h 45 min
+(997–5689 tokens each, 8–46 min), so ~30 h for the set. User: "make this test shorter, faster, up to 30mins".
+
+Arithmetic first: at ~2.3 tok/s, 30 min buys ~4,000 generated tokens *in total* — less than one
+long thinking answer. So the fast check asks everything with thinking OFF and pays mostly for prompt
+reading (~14 tok/s): `chat_template_kwargs: {"enable_thinking": false}`, `temperature: 0`,
+`max_tokens: 8`, `logprobs: true, top_logprobs: 10`. Measured prompt sizes with llama-server's
+`/tokenize`: the 28 MMLU-Pro prompts are 7,305 tokens (avg 260, max 949) → ~9 min; GSM8K 20 = 1,575.
+
+The one-question probe: 15 s, reply `J`, top logprobs `J -0.03, A -5.03, C -5.56…` → P(right) = 0.97.
+P(right) is the point: a continuous score that drops when a quant or split degrades the model,
+before the argmax letter flips. One thinking-on question (gsm8k-21, ~1000 tokens) closes the run
+with whatever budget is left, so a broken thinking template still shows.
+
+**Gotcha found on the way:** killing the old `smart.py` didn't stop the cluster — `/slots` showed the
+abandoned answer still decoding (949 tokens in). The host proxy uses `HttpExchange`; for a
+non-streaming request it sits in `c.responseCode` waiting for llama-server's headers, which only come
+when the whole answer is done, and has no way to see the client's socket close. Streaming requests
+are fine (the next chunk write fails → `c.disconnect()` → llama-server cancels). Fix: smart.py now
+streams; freeing the phones meant `pkill -f 'llama-server .*--port 18081'` (host reloaded in 79 s).
