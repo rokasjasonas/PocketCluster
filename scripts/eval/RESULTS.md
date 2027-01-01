@@ -3,6 +3,19 @@
 Newest first. Speed = `speed.py` warm run (≈700-token prompt, 128 tokens at temp 0). Smart =
 `smart.py` score with its 95 % interval (see README: ±12 points at 58 questions).
 
+## 2027-01-02 — Qwen4 with the dashboard polling (v0.19.0)
+
+Same model, phones and settings as v0.18.1 (`-t 4`). The dashboard does a `/status` GET per phone
+every 2 s and an `adb shell` CPU sample per phone every 6 s; it was open in a browser during the run.
+
+| speed.py, run 2 | prompt tok/s | gen tok/s |
+|---|---|---|
+| v0.18.1, `-t 4` | 9.39 | 2.48 |
+| v0.19.0, dashboard on | 9.10 | 2.45 |
+
+Within noise. No `smart.py`: nothing about the model or its math changed. The proxy's `Stats` read
+the same 9.10 / 2.45 from llama-server's timings as speed.py did.
+
 ## 2027-01-01 — Qwen4, output matrix on the NAS (v0.18.1)
 
 `output.weight` (398 MB) charged to `hostMb` 2500: NAS layers 0-2 + output, Red Magic 3-25, Pixel 26-31,
