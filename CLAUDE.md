@@ -194,10 +194,12 @@ phones are workers — see `host/README.md`.
   Measured: NO speed gain (9.18/2.50 → 9.39/2.48, 6 threads 9.18/2.51): the NAS reading 398 MB per
   token costs about what the transfer saved. Kept for less USB traffic and a lighter last phone.
   `threads=6` did nothing either. USB round trips (tiny /status GET): Pixel 5–7 ms, Red Magic 12,
-  S22+ 10–15, S22 19–23 (USB 3, yet the slowest).
+  S22+ 10–15, S22 19–23 (USB 3, yet the slowest). That is connect + HTTP to the status server, NOT
+  what RPC pays: on the persistent RPC socket adb forward is 1.5 ms (Pixel) / 4.5 ms (S22), RNDIS
+  tethering 4.0, Wi-Fi 5.4 (2026-12-29). Ethernet per phone would save ~1–3 % — not worth it.
 - Dashboard (`Dashboard.kt`, `resources/dashboard.html`, `DashboardTest`; `dashboard=true`, port 18090):
   reads state.json (Supervisor writes a structured `shares` array + `nLayers`/`hostOutputMb` for it),
-  polls each phone's `/status` every 2 s (timed = USB RTT), one `adb shell` `CpuProbe.CMD` per phone
+  polls each phone's `/status` every 2 s (timed = "USB RTT": connect + HTTP, a health check, not RPC latency), one `adb shell` `CpuProbe.CMD` per phone
   every 6 s (/proc/stat deltas + cpufreq), `/slots` with the API key, and `Stats` (ApiProxy scans the
   last 4 KB of each 200 reply for `"timings"`). "Capped" = scaling_max < 90 % of cpuinfo_max: Samsung
   trims little cores to 1728/1824 permanently. The Red Magic hides its little cores' scaling_max (0 =

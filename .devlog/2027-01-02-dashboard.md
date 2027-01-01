@@ -51,7 +51,13 @@ The Geek-Freaks setup had two phones over LAN. Mine are on USB with adb forwards
 - Their README: Wi-Fi costs 30–270 ms per hop with power save, still 8–11 ms with a keepalive,
   so Wi-Fi is no upgrade over USB. DistAI's README claims ~2 ms over USB tethering/Ethernet.
 
-So a USB-C hub with Ethernet + PD on each phone into a switch might save ~10 ms × 4 hops ≈ 40 ms,
-roughly +10 % generation (estimate, not measured). The real bottleneck stays the Red Magic's clock
-cap (193 of 385 ms). Cheapest test: one hub on the S22 (slowest round trip), point its RPC endpoint
-at the phone's LAN IP, compare `speed.py`.
+My first estimate: a USB-C hub with Ethernet + PD per phone into a switch saves ~10 ms × 4 hops
+≈ 40 ms, +10 %. **Wrong, and I'd measured why on 2026-12-29** (see 2026-12-29-host-mode.md, USB
+tethering experiment): the dashboard's 7–29 ms is a fresh connection + an HTTP request to the status
+server. On llama.cpp's persistent RPC socket the round trip is 1.5 ms (Pixel, adb), 4.5 ms (S22,
+adb), 4.0 ms (S22, RNDIS tethering), 5.4 ms (S22, Wi-Fi). Ethernet at ~1 ms per hop would save
+5–10 ms of ~400 ms per token: 1–3 %. Cheap hubs with 100 Mbit Ethernet would even move the 38 KB
+slower than USB does. Verdict given: no hubs; the Red Magic's clock cap (193 of 385 ms) is the lever.
+
+Lesson: the dashboard's "USB RTT" is a health check of the adb tunnel + status server, not the
+latency RPC pays. Don't quote it as link latency.
