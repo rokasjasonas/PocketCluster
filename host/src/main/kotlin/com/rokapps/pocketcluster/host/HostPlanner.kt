@@ -78,7 +78,9 @@ object HostPlanner {
         if (mode != SplitMode.TENSOR || phones.size < 2) {
             val outMb = outputOnHost(layout, hostAvailMb, hostLimitMb, outputOnHost)
             if (outMb > 0) {
-                val p = Planner.plan(devs, layout.copy(outputBytes = layout.outputBytes - layout.outputWeightBytes), opts)
+                // With a hostMb budget the output matrix comes out of that budget: fewer layers here.
+                val planDevs = if (hostLimitMb > 0) devices(phones, hostAvailMb - outMb, hostLimitMb - outMb) else devs
+                val p = Planner.plan(planDevs, layout.copy(outputBytes = layout.outputBytes - layout.outputWeightBytes), opts)
                 val args = mutableListOf("-ngl", p.gpuLayers.toString(), "--fit", "off", "-ot", OUTPUT_ON_CPU)
                 if (p.remoteShares.isNotEmpty()) args += listOf("--rpc", p.serverRpcList, "--tensor-split", p.serverTensorSplit)
                 return HostPlan(SplitMode.LAYER, p, args, hostOutputMb = outMb)
@@ -104,13 +106,17 @@ object HostPlanner {
      * 1.92–2.05 → 1.98–2.21 tok/s (NAS busy with an emulator, so within noise) and the S22 held
      * 2871 → 2075 MiB. Ported idea from DistAI ("output layer kept on the coordinator").
      *
-     * Skipped when the output is tied to the input embedding (nothing separate to move), when
-     * [hostLimitMb] > 0 (the computer is then a device in the plan, and holds the output only if it
-     * gets the last layers), or when this computer would keep less than [HOST_OUTPUT_RESERVE_MB].
+     * With [hostLimitMb] > 0 the matrix is charged to that budget, so this computer takes fewer
+     * layers and its RAM use stays the same. Qwen4-35B-A3B on 4 phones: on the S22 the output layer
+     * plus ~1 MB of logits back over adb cost ~79 ms of each ~385 ms token (3 layers + output).
+     *
+     * Skipped when the output is tied to the input embedding (nothing separate to move), or when this
+     * computer would keep less than [HOST_OUTPUT_RESERVE_MB] of its free RAM or of its budget.
      */
     fun outputOnHost(layout: ModelLayout, hostAvailMb: Long, hostLimitMb: Long, enabled: Boolean): Long {
-        if (!enabled || hostLimitMb > 0 || layout.outputWeightBytes <= 0) return 0
+        if (!enabled || layout.outputWeightBytes <= 0) return 0
         val mb = (layout.outputWeightBytes + MB - 1) / MB
+        if (hostLimitMb > 0 && hostLimitMb - mb < HOST_OUTPUT_RESERVE_MB) return 0
         return if (hostAvailMb - mb >= HOST_OUTPUT_RESERVE_MB) mb else 0
     }
 

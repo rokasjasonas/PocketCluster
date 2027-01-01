@@ -188,6 +188,10 @@ phones are workers — see `host/README.md`.
 - The engram is read per token from the mmapped file on the host. Cold on ZFS/HDD that is random disk
   reads: 5.55 / 1.71 tok/s. After one sequential read of the table (`Warm`, `warmLookup=true`, runs
   in the background after READY, 101–109 s cold / 12 s from the ARC) it is 9.18 / 2.50 (v0.18.0).
+- `outputOnHost` (default true) now also applies with `hostMb` > 0: `output.weight` (Qwen4: 398 MB) comes out
+  of the host budget (one layer fewer here), `-ot ^output\.weight$=CPU`. Before v0.18.1 it was skipped
+  with hostMb and the S22 computed the output layer and sent ~1 MB of logits per token back over adb
+  (79 ms of a ~385 ms token for 3 layers + output).
 - The host reads host.properties ONCE at start: killing llama-server makes hostd restart it with the
   OLD args. Restart hostd itself after a config change.
 - Samsung `protect_battery`: One UI 7 = 0/1; One UI 8 = mode (3 basic default); 1 = hold at 80 %.
