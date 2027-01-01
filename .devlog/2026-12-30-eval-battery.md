@@ -246,3 +246,23 @@ back. Without root, `scaling_max_freq` can't be written.
 
 So the answer to "would one more device help" is: barely. A phone at ~5.5 ms/layer that takes ~7
 layers off the Red Magic saves ~18 ms and adds a hop of ~10–15 ms. Uncapping the Red Magic would be worth ~+25 %.
+
+## 2027-01-01 23:00 — Output matrix on the NAS: less USB traffic, same speed (v0.18.1)
+
+Question: "How much data goes over USB each cycle? Could we use Wi-Fi, BT and USB together?"
+From the trace, per token: ~38 KB down to each phone, ~32 KB back from each, and **~990 KB** back from
+the S22, because it computed the output layer and returned logits for all 248K words. That's ≈1.25 MB per token, ~3
+MB/s, nowhere near what USB 2 carries. Round trips through the adb tunnels (a tiny `/status` GET):
+Pixel 5–7 ms, Red Magic 12, S22+ 10–15, S22 19–23. So it's latency, not bandwidth, and bonding links
+(or Bluetooth at 1–2 Mbit/s, where 1 MB would take seconds) can't help a chain of tiny sequential messages.
+
+The idea: keep `output.weight` on the NAS so the logits never cross USB. The host already had that
+(`outputOnHost`, `-ot ^output\.weight$=CPU`), but it was switched off whenever `hostMb` was set. Now the
+398 MB comes out of the host's 2500 MB budget (3 layers instead of 4). The dry run looked right, and the
+test checks that the phones' total load drops by exactly the matrix.
+
+Measured: 9.18/2.50 → 9.39/2.48 tok/s, and with `threads=6` 9.18/2.51. **No gain.** My estimate assumed
+the S22's 79 ms was mostly the output layer plus the 1 MB transfer. But the NAS (Ryzen 5 2600) now reads
+398 MB every token instead, which costs about the same, and the S22's slow round trip is still there.
+smart.py --fast: 39 of 43 shared questions unchanged, 3 worse / 1 better, within noise. I kept it
+anyway: a quarter of the USB traffic and a lighter last phone, at the same speed.

@@ -3,6 +3,24 @@
 Newest first. Speed = `speed.py` warm run (≈700-token prompt, 128 tokens at temp 0). Smart =
 `smart.py` score with its 95 % interval (see README: ±12 points at 58 questions).
 
+## 2027-01-01 — Qwen4, output matrix on the NAS (v0.18.1)
+
+`output.weight` (398 MB) charged to `hostMb` 2500: NAS layers 0-2 + output, Red Magic 3-25, Pixel 26-31,
+S22+ 32-36, S22 37-40. USB traffic per token ~1.25 MB → ~0.3 MB (the S22 no longer returns ~1 MB of logits).
+
+| | prompt tok/s | gen tok/s |
+|---|---|---|
+| v0.18.0, output on the S22 | 9.18 | 2.50 |
+| v0.18.1, output on the NAS, `-t 4` (S22 got 36-40) | 9.39 | 2.48 |
+| v0.18.1, output on the NAS, `-t 6` | 9.18 | 2.51 |
+
+No speed gain: the NAS reads 398 MB per token (Ryzen 5 2600), which costs about what the 1 MB transfer
+saved; llama-server sat at 35–90 % of one core during generation, so it's not thread-bound either.
+
+`smart.py --fast` (31.3 min): MMLU-Pro 10/28, P(right) 0.36; GSM8K 7/20; HumanEval 2/2. On the 43
+questions both runs asked, 39 same, 4 flipped (3 worse, 1 better); P(right) on the same MMLU questions
+0.40 → 0.36. Within noise: greedy answers move whenever layers change backend.
+
 ## 2026-12-31 — Qwen4: where each token's time goes (`rpcproxy.py` + `device_times.py`)
 
 A timing TCP proxy sat between llama-server and the four phones' RPC ports. Same split as hostd
