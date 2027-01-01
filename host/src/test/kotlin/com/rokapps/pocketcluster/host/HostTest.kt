@@ -72,12 +72,24 @@ class HostTest {
         assertTrue(HostPlanner.describe(on).contains("output.weight"))
     }
 
-    @Test fun `outputOnHost is skipped for tied output, a short host, or hostMb`() {
+    @Test fun `with hostMb the output weight comes out of the budget, not on top of it`() {
+        val withOut = layout.copy(outputWeightBytes = 280 * mb)
+        val phones = listOf(phone(0, 4000), phone(1, 4000))
+        val on = HostPlanner.plan(phones, withOut, 16384, KvType.Q8_0, SplitMode.LAYER, hostAvailMb = 8000, hostLimitMb = 1500, outputOnHost = true)
+        val off = HostPlanner.plan(phones, withOut, 16384, KvType.Q8_0, SplitMode.LAYER, hostAvailMb = 8000, hostLimitMb = 1500, outputOnHost = false)
+        assertEquals(280L, on.hostOutputMb)
+        assertEquals(HostPlanner.OUTPUT_ON_CPU, on.args[on.args.indexOf("-ot") + 1])
+        val phonesLoad = { hp: HostPlan -> hp.plan.shares.filter { !it.device.isLocal }.sumOf { it.loadMb } }
+        assertEquals(280L, phonesLoad(off) - phonesLoad(on)) // the matrix left the phones
+        assertTrue("within the budget", on.plan.shares.first { it.device.isLocal }.loadMb + on.hostOutputMb <= 1500)
+        assertEquals(0L, HostPlanner.outputOnHost(withOut, 8000, 1200, true)) // budget left < 1 GB
+    }
+
+    @Test fun `outputOnHost is skipped for tied output or a short host`() {
         val phones = listOf(phone(0, 4000), phone(1, 4000))
         assertEquals(0L, HostPlanner.outputOnHost(layout, 8000, 0, true)) // tied: outputWeightBytes = 0
         val withOut = layout.copy(outputWeightBytes = 280 * mb)
         assertEquals(0L, HostPlanner.outputOnHost(withOut, 1200, 0, true)) // would leave < 1 GB
-        assertEquals(0L, HostPlanner.outputOnHost(withOut, 8000, 1500, true))
         val tensor = HostPlanner.plan(phones, withOut, 16384, KvType.Q8_0, SplitMode.TENSOR, hostAvailMb = 8000, outputOnHost = true)
         assertEquals(SplitMode.TENSOR, tensor.mode)
         assertEquals(0L, tensor.hostOutputMb)
