@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocketCluster</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #151b23; --panel2: #1c2430; --line: #2a3441; --text: #e6edf3; --dim: #8b98a8;
+    --ok: #3fb950; --warn: #d29922; --bad: #f85149; --accent: #58a6ff; --accent2: #bc8cff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 14px 22px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
+  header .sub { color: var(--dim); font-size: 13px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel2); border: 1px solid var(--line); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+  .ok .dot { background: var(--ok); } .warn .dot { background: var(--warn); } .bad .dot { background: var(--bad); }
+  header .spacer { flex: 1; }
+  main { padding: 18px 22px 30px; max-width: 1500px; margin: 0 auto; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .kpi .k { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; }
+  .kpi .v { font-size: 26px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .kpi .v small { font-size: 13px; color: var(--dim); font-weight: 500; }
+  .kpi .s { color: var(--dim); font-size: 12px; margin-top: 2px; min-height: 16px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--dim); margin: 22px 0 10px; font-weight: 600; }
+  .path { display: flex; height: 34px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: var(--panel); }
+  .path div { display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; border-right: 1px solid var(--bg); min-width: 0; padding: 0 6px; }
+  .path div:last-child { border-right: 0; }
+  .pathnote { color: var(--dim); font-size: 12px; margin-top: 6px; }
+  .rack { display: flex; gap: 14px; overflow-x: auto; padding: 4px 2px 10px; }
+  .dev { flex: 0 0 200px; background: var(--panel); border: 1px solid var(--line); border-radius: 22px; padding: 12px 12px 14px; cursor: pointer; position: relative; transition: border-color .15s; }
+  .dev:hover { border-color: #3d4a5a; }
+  .dev.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .dev.off { opacity: .55; }
+  .dev .notch { width: 46px; height: 5px; border-radius: 3px; background: var(--line); margin: 0 auto 10px; }
+  .dev.host { border-radius: 10px; }
+  .dev.host .notch { width: 100%; height: 3px; }
+  .dev .name { font-weight: 650; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dev .role { color: var(--dim); font-size: 12px; margin-bottom: 8px; }
+  .dev .big { font-size: 30px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .dev .big small { font-size: 12px; color: var(--dim); font-weight: 500; }
+  .badges { display: flex; gap: 5px; flex-wrap: wrap; min-height: 20px; margin: 6px 0 8px; }
+  .b { font-size: 11px; font-weight: 650; padding: 1px 7px; border-radius: 5px; background: var(--panel2); color: var(--dim); border: 1px solid var(--line); }
+  .b.warn { color: var(--warn); border-color: #5a4515; } .b.bad { color: var(--bad); border-color: #6b2622; } .b.ok { color: var(--ok); border-color: #1f5128; } .b.acc { color: var(--accent); border-color: #1d4270; }
+  .cores { display: flex; gap: 3px; align-items: flex-end; height: 34px; margin: 6px 0 10px; }
+  .cores span { flex: 1; background: var(--panel2); border-radius: 2px; position: relative; height: 100%; overflow: hidden; }
+  .cores span i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); }
+  .cores span.cap i { background: var(--warn); }
+  .row { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .row b { color: var(--text); font-weight: 600; }
+  .bar { height: 6px; border-radius: 3px; background: var(--panel2); overflow: hidden; margin-top: 4px; }
+  .bar i { display: block; height: 100%; background: var(--accent2); }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 14px; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .panel h3 { margin: 0 0 10px; font-size: 15px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  td { padding: 4px 0; border-bottom: 1px solid var(--panel2); }
+  td:first-child { color: var(--dim); width: 44%; }
+  .corerow { display: grid; grid-template-columns: 52px 1fr 180px; gap: 10px; align-items: center; font-size: 12px; margin: 5px 0; font-variant-numeric: tabular-nums; }
+  .corerow .bar { height: 10px; margin: 0; }
+  .corerow .bar i { background: var(--accent); }
+  .corerow.cap .bar i { background: var(--warn); }
+  .corerow .f { color: var(--dim); text-align: right; }
+  .corerow.cap .f { color: var(--warn); }
+  pre { margin: 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #c9d4df; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
+  footer { color: var(--dim); font-size: 12px; margin-top: 26px; }
+  footer a { color: var(--dim); }
+  .err { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>PocketCluster</h1>
+  <span class="pill" id="state"><span class="dot"></span><span>…</span></span>
+  <span class="sub" id="model"></span>
+  <span class="spacer"></span>
+  <span class="sub" id="ver"></span>
+</header>
+<main>
+  <div class="kpis" id="kpis"></div>
+
+  <h2>Token path <span style="text-transform:none;letter-spacing:0">— every token visits each device in this order; width = layers</span></h2>
+  <div class="path" id="path"></div>
+  <div class="pathnote" id="pathnote"></div>
+
+  <h2>Devices</h2>
+  <div class="rack" id="rack"></div>
+
+  <div class="grid2">
+    <div>
+      <h2>Detail</h2>
+      <div class="panel" id="detail"><span class="sub">Pick a device.</span></div>
+    </div>
+    <div>
+      <h2>Supervisor log</h2>
+      <div class="panel"><pre id="log"></pre></div>
+    </div>
+  </div>
+
+  <footer>
+    Read-only view of <code>pocketcluster-host</code>, refreshed every 2 s. CPU cores are sampled over adb every ~6 s;
+    amber cores run under a clock cap (policy max below the chip's max). USB RTT = one tiny <code>/status</code> request through the adb tunnel.
+    The phone-rack idea comes from the dashboard of
+    <a href="https://github.com/The-Geek-Freaks/smartphone-llm-cluster" target="_blank" rel="noopener">The-Geek-Freaks/smartphone-llm-cluster</a> (MIT).
+    <span id="err" class="err"></span>
+  </footer>
+</main>
+<script>
+const COLORS = ['#58a6ff', '#bc8cff', '#3fb950', '#d29922', '#f778ba', '#39c5cf', '#ff9b57', '#a5d6ff'];
+let selected = null, last = null;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const gb = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
+const num = (v, d = 1) => (v == null || !isFinite(v)) ? '–' : Number(v).toFixed(d);
+const ago = ms => ms < 0 ? 'never' : ms < 60000 ? Math.round(ms / 1000) + ' s' : ms < 3600000 ? Math.round(ms / 60000) + ' min' : (ms / 3600000).toFixed(1) + ' h';
+const layersOf = s => s && s.first >= 0 ? s.last - s.first + 1 : 0;
+const layerText = s => s && s.first >= 0 ? (s.first === s.last ? 'layer ' + s.first : 'layers ' + s.first + '–' + s.last) : 'no layers';
+
+/** Devices in token order: the host (its share, or just itself), then phones in --rpc order, then phones not in the plan. */
+function devices(st) {
+  const byEndpoint = {};
+  st.phones.forEach(p => byEndpoint['127.0.0.1:' + p.rpcPort] = p);
+  const out = [];
+  const localShare = st.shares.find(s => s.isLocal);
+  out.push({ host: true, name: st.host.name || 'host', share: localShare, key: 'host' });
+  const used = new Set();
+  st.shares.filter(s => !s.isLocal).forEach(s => {
+    const p = byEndpoint[s.endpoint];
+    if (p) used.add(p.rpcPort);
+    out.push({ host: false, name: p ? p.name : s.label, share: s, phone: p, key: s.endpoint });
+  });
+  st.phones.filter(p => !used.has(p.rpcPort)).forEach(p => out.push({ host: false, name: p.name, phone: p, key: '127.0.0.1:' + p.rpcPort }));
+  out.forEach((d, i) => d.color = COLORS[i % COLORS.length]);
+  return out;
+}
+
+function avgLoad(cores) {
+  const l = (cores || []).map(c => c.load).filter(x => x >= 0);
+  return l.length ? Math.round(l.reduce((a, b) => a + b, 0) / l.length) : null;
+}
+
+function badges(d, st) {
+  const out = [];
+  const p = d.phone, s = p && p.status;
+  if (d.share && d.share.hasOutput) out.push(['acc', 'output']);
+  if (d.host && st.host.hostOutputMb > 0) out.push(['acc', 'output.weight']);
+  if (d.host) out.push(['', 'input / engram']);
+  if (!d.host && !d.share && st.shares.length) out.push(['warn', 'not in plan']);
+  if (p) {
+    if (!s) out.push(['bad', 'offline']);
+    if (p.cores && p.cores.some(c => c.capped)) out.push(['warn', 'clock cap']);
+    // Android's thermal status is the worst of all HAL sensors (the Red Magic reports 3 from battery voltage): only flag it when warm too
+    if (s && s.thermal >= 2 && s.tempC >= 38) out.push(['bad', 'thermal ' + s.thermal]);
+    if (s && s.tempC >= 40) out.push(['bad', 'hot']);
+    if (p.version && st.host.version && p.version.replace(/-dev$/, '') !== st.host.version.replace(/-dev$/, '')) out.push(['bad', 'v' + p.version]);
+    if (s && s.batteryPct != null && s.batteryPct <= 20 && !s.charging) out.push(['bad', 'battery low']);
+  }
+  return out.map(([c, t]) => `<span class="b ${c}">${esc(t)}</span>`).join('');
+}
+
+function card(d, st) {
+  const p = d.phone, s = p && p.status;
+  const sh = d.share;
+  const load = p ? avgLoad(p.cores) : null;
+  const cores = p && p.cores && p.cores.length
+    ? '<div class="cores">' + p.cores.map(c => `<span class="${c.capped ? 'cap' : ''}" title="${c.curMhz} MHz"><i style="height:${Math.max(0, c.load)}%"></i></span>`).join('') + '</div>'
+    : '<div class="cores"></div>';
+  let rows = '';
+  if (sh) rows += `<div class="row"><span>${esc(layerText(sh))}</span><b>${gb(sh.loadMb)}</b></div><div class="bar"><i style="width:${Math.min(100, sh.loadMb / Math.max(1, sh.usableMb) * 100)}%;background:${d.color}"></i></div>`;
+  if (d.host) {
+    rows += `<div class="row"><span>llama-server RSS</span><b>${gb(st.host.serverRssMb)}</b></div>`;
+    rows += `<div class="row"><span>RAM available</span><b>${gb(st.host.memAvailMb)}</b></div>`;
+  }
+  if (s) {
+    rows += `<div class="row"><span>battery</span><b>${s.batteryPct ?? '–'}%${s.charging ? ' ⚡' : ''}</b></div>`;
+    rows += `<div class="row"><span>temperature</span><b>${num(s.tempC)} °C</b></div>`;
+    rows += `<div class="row"><span>USB RTT</span><b>${p.rttMs >= 0 ? p.rttMs + ' ms' : '–'}</b></div>`;
+  } else if (p) {
+    rows += `<div class="row"><span>last seen</span><b>${ago(p.seenAgoMs)} ago</b></div>`;
+  }
+  const role = d.host ? 'coordinator' : (s ? (s.activity || s.role || 'worker') : 'no answer');
+  const big = d.host ? `<div class="big">${layersOf(sh)}<small> layers</small></div>` : `<div class="big">${load == null ? '–' : load}<small>% CPU</small></div>`;
+  return `<div class="dev ${d.host ? 'host' : ''} ${p && !s ? 'off' : ''} ${selected === d.key ? 'sel' : ''}" data-key="${esc(d.key)}" style="border-top:3px solid ${d.color}">
+    <div class="notch"></div>
+    <div class="name">${esc(d.name)}</div>
+    <div class="role">${esc(role)}</div>
+    ${big}
+    <div class="badges">${badges(d, st)}</div>
+    ${d.host ? '' : cores}
+    ${rows}
+  </div>`;
+}
+
+function detail(d, st) {
+  if (!d) return '<span class="sub">Pick a device.</span>';
+  const p = d.phone, s = (p && p.status) || {}, sh = d.share;
+  const rows = [];
+  const add = (k, v) => { if (v != null && v !== '' && v !== '–') rows.push(`<tr><td>${esc(k)}</td><td>${v}</td></tr>`); };
+  if (d.host) {
+    add('Model', esc(st.host.model));
+    add('Context / KV', `${st.host.ctx} / ${esc(st.host.kv)}`);
+    add('Split', esc(st.host.split));
+    add('Layers here', sh ? esc(layerText(sh)) + ` (${gb(sh.loadMb)} of ${gb(sh.usableMb)})` : 'none (phones only)');
+    if (st.host.hostOutputMb > 0) add('output.weight', gb(st.host.hostOutputMb));
+    add('llama-server RSS', gb(st.host.serverRssMb) + ' <span class="sub">(mmapped engram pages count here)</span>');
+    add('RAM available', gb(st.host.memAvailMb));
+    add('State', esc(st.host.state) + (st.host.note ? ' — ' + esc(st.host.note) : ''));
+    add('Since', new Date(st.host.since).toLocaleString());
+    add('Host / llama.cpp', `v${esc(st.host.version)} / ${esc(st.host.llamaTag)}`);
+    return `<h3>${esc(d.name)}</h3><table>${rows.join('')}</table>`;
+  }
+  add('Plan', sh ? esc(layerText(sh)) + (sh.hasOutput ? ' + output' : '') + ` · ${gb(sh.loadMb)} of ${gb(sh.usableMb)} usable` : st.shares.length ? 'not in the plan' : null);
+  add('Activity', esc([s.activity, s.activityPhase].filter(Boolean).join(' · ')) + (s.activityDetail ? ` <span class="sub">${esc(s.activityDetail)}</span>` : ''));
+  if (s.heldMb != null) add('RAM held by worker', gb(s.heldMb));
+  if (s.availMb != null) add('RAM available / total', `${gb(s.availMb)} / ${gb(s.totalMb)}`);
+  if (s.limitMb) add('Lending limit', gb(s.limitMb));
+  add('Battery', s.batteryPct != null ? `${s.batteryPct}%${s.charging ? ' · charging' : ''}` : null);
+  add('Temperature', s.tempC != null ? num(s.tempC) + ' °C' + (s.thermal ? ` · thermal status ${s.thermal}` + (s.tempC < 38 ? ' <span class="sub">(not heat: a non-temperature sensor, e.g. battery voltage)</span>' : '') : '') : null);
+  add('Steps / s', s.stepsPerSec != null ? num(s.stepsPerSec) : null);
+  add('USB round trip', p && p.rttMs >= 0 ? p.rttMs + ' ms' : 'no answer');
+  add('SoC', esc(s.soc));
+  add('App', p && p.version ? 'v' + esc(p.version) : null);
+  let cores = '';
+  if (p && p.cores && p.cores.length) {
+    cores = '<h3 style="margin-top:16px">CPU cores</h3>' + p.cores.map((c, i) => {
+      const f = c.curMhz ? `${c.curMhz} / ${c.capped ? c.maxMhz + ' of ' + c.hwMhz : (c.hwMhz || '?')} MHz` : '–';
+      return `<div class="corerow ${c.capped ? 'cap' : ''}"><span>cpu${i}</span><div class="bar"><i style="width:${Math.max(0, c.load)}%"></i></div><span class="f">${c.load >= 0 ? c.load + '%' : '–'} · ${f}</span></div>`;
+    }).join('');
+    if (p.cores.some(c => c.capped)) cores += '<div class="sub" style="margin-top:8px">Amber cores are held below their top clock by the phone (thermal / power profile).</div>';
+  }
+  return `<h3>${esc(d.name)}</h3><table>${rows.join('')}</table>${cores}`;
+}
+
+function render(st) {
+  last = st;
+  const h = st.host, sp = st.speed, devs = devices(st);
+  const stateEl = document.getElementById('state');
+  const cls = h.state === 'ready' || h.state === 'serving' ? 'ok' : h.state === 'loading' || h.state === 'waiting' ? 'warn' : 'bad';
+  stateEl.className = 'pill ' + cls;
+  stateEl.lastElementChild.textContent = h.state || 'unknown';
+  document.getElementById('model').textContent = h.model ? `${h.model} · ctx ${h.ctx} · ${h.kv}` : (h.note || '');
+  document.getElementById('ver').textContent = `host v${h.version} · llama.cpp ${h.llamaTag}`;
+
+  const phones = st.phones, online = phones.filter(p => p.status).length;
+  const held = st.shares.reduce((a, s) => a + s.loadMb, 0);
+  const temps = phones.map(p => p.status && p.status.tempC).filter(t => t != null);
+  const hottest = temps.length ? Math.max(...temps) : null;
+  const capped = phones.filter(p => p.cores && p.cores.some(c => c.capped)).map(p => p.name);
+  const rtts = phones.map(p => p.rttMs).filter(x => x >= 0);
+  const genNow = sp.processing && sp.liveTps != null;
+  const k = [
+    ['Generating', genNow ? num(sp.liveTps, 2) + '<small> tok/s</small>' : sp.last.genTps ? num(sp.last.genTps, 2) + '<small> tok/s</small>' : '–',
+      genNow ? `live · ${sp.decoded} tokens so far` : sp.last.at ? `last reply · ${sp.last.genN} tokens · ${ago(st.now - sp.last.at)} ago` : 'no reply yet'],
+    ['Prompt', sp.last.promptTps ? num(sp.last.promptTps, 1) + '<small> tok/s</small>' : '–', sp.last.at ? `last reply · ${sp.last.promptN} new tokens` : ''],
+    ['Phones online', `${online}<small> / ${phones.length}</small>`, st.shares.length ? `${st.shares.filter(s => !s.isLocal).length} in the plan` : ''],
+    ['Model in RAM', held ? gb(held) : '–', h.nLayers ? `${h.nLayers} layers + output` : ''],
+    ['Hottest phone', hottest == null ? '–' : num(hottest) + '<small> °C</small>', capped.length ? 'clock cap: ' + capped.join(', ') : 'no clock caps'],
+    ['USB round trip', rtts.length ? Math.max(...rtts) + '<small> ms max</small>' : '–', rtts.length ? 'min ' + Math.min(...rtts) + ' ms' : ''],
+  ];
+  document.getElementById('kpis').innerHTML = k.map(([a, b, c]) => `<div class="kpi"><div class="k">${a}</div><div class="v">${b}</div><div class="s">${esc(c)}</div></div>`).join('');
+
+  const total = st.shares.reduce((a, s) => a + layersOf(s), 0);
+  document.getElementById('path').innerHTML = devs.filter(d => d.share && layersOf(d.share) > 0 || d.host)
+    .map(d => {
+      const n = layersOf(d.share);
+      const w = total ? Math.max(n, total * 0.06) : 1;
+      return `<div style="flex:${w} 1 0;background:${d.color}22;color:${d.color}" title="${esc(d.name)}: ${esc(layerText(d.share))}">${esc(d.name)} · ${d.host && !n ? 'input' : n}</div>`;
+    }).join('');
+  document.getElementById('pathnote').textContent = total
+    ? `${total} layers. The host embeds the token${h.hostOutputMb > 0 ? ' and computes the output layer' : ''}; a phone waits while the others work, so the slowest one sets the pace.`
+    : 'No plan yet.';
+
+  document.getElementById('rack').innerHTML = devs.map(d => card(d, st)).join('');
+  if (!selected && devs.length > 1) selected = devs[1].key;
+  document.getElementById('detail').innerHTML = detail(devs.find(d => d.key === selected), st);
+  const logEl = document.getElementById('log');
+  const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
+  logEl.textContent = st.log.join('\n');
+  if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+}
+
+document.getElementById('rack').addEventListener('click', e => {
+  const el = e.target.closest('.dev');
+  if (!el) return;
+  selected = el.dataset.key;
+  if (last) render(last);
+});
+
+async function tick() {
+  try {
+    const r = await fetch('api/state', { cache: 'no-store' });
+    render(await r.json());
+    document.getElementById('err').textContent = '';
+  } catch (e) {
+    document.getElementById('err').textContent = ' · host not answering (' + e.message + ')';
+  }
+  setTimeout(tick, 2000);
+}
+tick();
+</script>
+</body>
+</html>

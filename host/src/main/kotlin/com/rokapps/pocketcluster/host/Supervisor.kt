@@ -180,6 +180,8 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
             cfg.listen, cfg.port, cfg.serverPort, ApiProxy.promptText(cfg), ::log,
             slim = cfg.prompt == PromptMode.SLIM, gate = { if (cfg.guard) guard.holding else null }, maxWaitS = cfg.guardWaitS,
         ).start()
+        if (cfg.dashboard) runCatching { Dashboard(cfg, adb, stateFile, File(stateDir, "supervisor.log"), ::apiKey).start() }
+            .onFailure { log("dashboard did not start: ${it.message}") }
         var failures = 0
         while (true) {
             val reason = runOnce()
@@ -400,6 +402,12 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
             .put("model", model?.name ?: "").put("pid", server?.pid() ?: 0)
             .put("phones", JSONArray(phones.map { JSONObject().put("serial", it.serial).put("name", it.name).put("statusPort", it.statusPort).put("rpcPort", it.rpcPort).put("availMb", it.availMb).put("version", it.version) }))
             .put("plan", hp?.let { HostPlanner.describe(it) } ?: "")
+            .put("nLayers", hp?.plan?.nLayers ?: 0).put("hostOutputMb", hp?.hostOutputMb ?: 0)
+            .put("shares", JSONArray(hp?.plan?.shares?.map { sh ->
+                JSONObject().put("label", sh.device.label).put("endpoint", sh.device.endpoint).put("isLocal", sh.device.isLocal)
+                    .put("loadMb", sh.loadMb).put("usableMb", sh.usableMb).put("hasOutput", sh.hasOutput)
+                    .put("first", sh.layers?.first ?: -1).put("last", sh.layers?.last ?: -1)
+            } ?: emptyList<JSONObject>()))
         stateFile.writeText(o.toString(2))
     }
 

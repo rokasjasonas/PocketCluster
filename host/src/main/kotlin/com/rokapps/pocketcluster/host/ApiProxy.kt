@@ -163,11 +163,17 @@ class ApiProxy(
             if (!noBody) input!!.use { inp ->
                 ex.responseBody.use { out ->
                     val buf = ByteArray(16 * 1024)
+                    val tail = StringBuilder() // the end of the reply, where llama-server puts its timings
                     while (true) {
                         val n = inp.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n); out.flush() // SSE: every chunk goes out now
+                        if (code == 200) {
+                            tail.append(String(buf, 0, n, Charsets.UTF_8))
+                            if (tail.length > TAIL_CHARS) tail.delete(0, tail.length - TAIL_CHARS)
+                        }
                     }
+                    if (tail.isNotEmpty()) Stats.scan(tail.toString())
                 }
             }
         } finally {
@@ -197,6 +203,8 @@ class ApiProxy(
     }
 
     companion object {
+        /** Enough for the last SSE chunk with `timings` (≈600 chars) plus `[DONE]`. */
+        private const val TAIL_CHARS = 4096
         /** Endpoints that make the phones work (generation); the rest (/health, /slots, /models) never wait. */
         private val GENERATES = listOf("/chat/completions", "/completions", "/completion", "/infill", "/embeddings", "/responses", "/messages")
 

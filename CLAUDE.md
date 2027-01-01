@@ -195,6 +195,15 @@ phones are workers — see `host/README.md`.
   token costs about what the transfer saved. Kept for less USB traffic and a lighter last phone.
   `threads=6` did nothing either. USB round trips (tiny /status GET): Pixel 5–7 ms, Red Magic 12,
   S22+ 10–15, S22 19–23 (USB 3, yet the slowest).
+- Dashboard (`Dashboard.kt`, `resources/dashboard.html`, `DashboardTest`; `dashboard=true`, port 18090):
+  reads state.json (Supervisor writes a structured `shares` array + `nLayers`/`hostOutputMb` for it),
+  polls each phone's `/status` every 2 s (timed = USB RTT), one `adb shell` `CpuProbe.CMD` per phone
+  every 6 s (/proc/stat deltas + cpufreq), `/slots` with the API key, and `Stats` (ApiProxy scans the
+  last 4 KB of each 200 reply for `"timings"`). "Capped" = scaling_max < 90 % of cpuinfo_max: Samsung
+  trims little cores to 1728/1824 permanently. The Red Magic hides its little cores' scaling_max (0 =
+  unknown). Page hides "thermal N" unless the phone is ≥ 38 °C (vbat false alarm). `pocketcluster-host
+  dashboard` runs the page alone against a running supervisor. In the NAS container, LAN access needs
+  `dashboardListen=0.0.0.0` + a published port (container `pc-dash`, socat on `cloudcli_default`).
 - The host reads host.properties ONCE at start: killing llama-server makes hostd restart it with the
   OLD args. Restart hostd itself after a config change.
 - Samsung `protect_battery`: One UI 7 = 0/1; One UI 8 = mode (3 basic default); 1 = hold at 80 %.

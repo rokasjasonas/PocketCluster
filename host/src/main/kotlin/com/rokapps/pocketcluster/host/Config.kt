@@ -50,6 +50,10 @@ data class Config(
     val guardWaitS: Int = 900,
     /** Switch on the phone's own charge limit where adb can (Samsung "Protect battery", see [ChargeLimit]). */
     val chargeLimit: Boolean = true,
+    /** Read-only status page of the cluster ([Dashboard]); 0.0.0.0 shows it to the LAN. */
+    val dashboard: Boolean = true,
+    val dashboardListen: String = "127.0.0.1",
+    val dashboardPort: Int = 18090,
 ) {
     /** The host's own proxy sits on [port] when it rewrites prompts or gates requests. */
     val proxied: Boolean get() = prompt == PromptMode.SLIM || guard
@@ -103,6 +107,9 @@ data class Config(
                 guardLowPct = s("guardLowPct")?.toInt() ?: d.guardLowPct,
                 guardWaitS = s("guardWaitS")?.toInt() ?: d.guardWaitS,
                 chargeLimit = s("chargeLimit")?.toBoolean() ?: d.chargeLimit,
+                dashboard = s("dashboard")?.toBoolean() ?: d.dashboard,
+                dashboardListen = s("dashboardListen") ?: d.dashboardListen,
+                dashboardPort = s("dashboardPort")?.toInt() ?: d.dashboardPort,
             )
         }
 
@@ -110,6 +117,7 @@ data class Config(
             "model", "modelsDir", "ctx", "kv", "split", "listen", "port", "apiKeyFile", "alias",
             "hostMb", "outputOnHost", "squeeze", "squeezeFloorMb", "threads", "llamaDir", "emulators", "autoGrow", "warmLookup", "extraArgs", "prompt", "promptFile",
             "guard", "guardHotC", "guardResumeC", "guardLowPct", "guardWaitS", "chargeLimit",
+            "dashboard", "dashboardListen", "dashboardPort",
         )
     }
 }

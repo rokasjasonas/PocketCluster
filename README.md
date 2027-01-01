@@ -8,8 +8,11 @@ Built on llama.cpp's RPC backend. Sideload-only for now.
 Plug the phones into a Linux computer and run `pocketcluster-host up` (release zip, or
 `./gradlew :host:installDist`). It switches every USB phone to Worker, picks the biggest model
 that fits, serves it at `http://127.0.0.1:18080/v1` and re-plans when a phone is added or lost.
-With two or more phones it splits every layer across them (`-sm tensor`) so they compute
-together. See [host/README.md](host/README.md).
+Layers are split across the phones (each token passes through them in turn). A status page at
+`http://127.0.0.1:18090/` shows every phone in token order: its layers, RAM, per-core CPU load and
+clock caps, temperature, battery, USB round trip and live tok/s (the phone-rack idea comes from
+[The-Geek-Freaks/smartphone-llm-cluster](https://github.com/The-Geek-Freaks/smartphone-llm-cluster),
+MIT). See [host/README.md](host/README.md).
 
 ## Use (phones only)
 1. Install the APK on every phone; keep them on the same Wi-Fi and plugged in.

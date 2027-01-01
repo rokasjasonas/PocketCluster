@@ -15,6 +15,8 @@ private const val USAGE = """pocketcluster-host — this computer coordinates, U
                                       squeeze); touches no phone
   pocketcluster-host models           models in the models folder, biggest first
   pocketcluster-host status           what the running supervisor is doing
+  pocketcluster-host dashboard        only the status web page, for a supervisor already running
+                                      (`up` starts it by itself: dashboard=true)
 
 Settings (~/.config/pocketcluster/host.properties, or --key value):
   model=auto|<file or name>  ctx=16384  kv=q8_0|f16|q4_0  split=auto|layer|tensor  port=18080
@@ -23,6 +25,7 @@ Settings (~/.config/pocketcluster/host.properties, or --key value):
   squeeze=true  squeezeFloorMb=400  (before planning: close background apps, compact, one memory pulse)
   guard=true  guardHotC=43  guardResumeC=39  guardLowPct=15  guardWaitS=900  (new requests wait while a phone is hot or flat)
   chargeLimit=true  (switch on the phone's own battery protection where adb can: Samsung)
+  dashboard=true  dashboardListen=127.0.0.1  dashboardPort=18090  (0.0.0.0 shows the page to the LAN)
   llamaDir=...  emulators=false  autoGrow=true  warmLookup=true  extraArgs="..."
   prompt=full|slim  (slim: coding-agent requests get a short system prompt and no tools; llama-server
                      then listens on port+1 behind this host)   promptFile=<own system prompt>
@@ -45,6 +48,7 @@ fun main(args: Array<String>) {
             println("%-48s %6.1fB params  %6d MB  %s, %d layers".format(it.name, it.params / 1e9, it.layout.totalBytes / (1 shl 20), it.layout.arch, it.layout.nLayers))
         }
         "status" -> status()
+        "dashboard" -> { Dashboard.standalone(cfg); Thread.currentThread().join() }
         "version", "--version" -> println("pocketcluster-host ${info.version} (llama.cpp ${info.llamaTag})")
         else -> { print(USAGE); exitProcess(1) }
     }

@@ -19,6 +19,7 @@ pocketcluster-host models                         # what's in ~/.cache/pocketclu
 pocketcluster-host plan                           # what would go where (switches phones to Worker)
 pocketcluster-host up                             # serve and keep serving
 pocketcluster-host status                         # from another shell
+pocketcluster-host dashboard                      # only the status page (up already starts it)
 ```
 
 Needs Java 17+, `adb`, phones with USB debugging and the PocketCluster app (same version as the
@@ -41,7 +42,21 @@ guardHotC=43        # battery °C that holds new requests; all phones must fall 
 guardLowPct=15      # a phone at this battery % holds until it is back at +10 (level only)
 guardWaitS=900      # a held request gets HTTP 503 after this long
 chargeLimit=true    # switch on the phone's own battery protection where adb can (Samsung)
+dashboard=true      # status page at http://dashboardListen:dashboardPort/ (see below)
+dashboardListen=127.0.0.1   # 0.0.0.0 = anyone on the LAN can see it (read-only, no API key shown)
+dashboardPort=18090
 ```
+
+## Dashboard
+
+`up` serves a read-only page (`dashboard=true`, port 18090): every device in token order with its
+layers and RAM, per-core CPU load and clock (amber = the phone holds the core under 90 % of its top
+clock: the Red Magic 6S Pro runs its A78s at 1209 of 2419 MHz), temperature, battery, USB round trip
+(one `/status` GET through the adb tunnel), live tok/s from llama-server's `/slots`, the last reply's
+prompt/generation speed and the supervisor log. CPU is one `adb shell` per phone every ~6 s. The
+phone-rack layout is borrowed from the dashboard of
+[The-Geek-Freaks/smartphone-llm-cluster](https://github.com/The-Geek-Freaks/smartphone-llm-cluster)
+(MIT); the page itself is new and reads only PocketCluster's data.
 
 ## `prompt=slim`: coding agents without the preamble
 
