@@ -132,3 +132,14 @@ Streamed `data: {` events are counted, so a cancelled reply still shows ≈ toke
 Also fixed the two known limits: "Reading prompt" progress is now an estimate from the last request's
 prompt speed (labelled as one), and loading says "reading the model file" until a phone receives
 anything.
+
+Deployed 04:14 → idle 04:26 ("reading the model file" shown for the first minutes now). Live check:
+speed.py 6.94/2.31 then 8.85/2.47 recorded exactly as speed.py measured; a curl killed at 40 s →
+"client left", ≈2 chunks (the proxy notices only when the first token is written: nothing is written
+while the prompt is read); max_tokens 8 → "hit max tokens".
+
+**/slots during prompt reading, polled every 4 s** (476-token prompt):
+`4s 428/0/0` (previous request's numbers!) → `8–44s 344/13/0` → `48s 472/13/331` → `64s 477/13/463, decoded 2`.
+llama-server reads the prompt in two parts; processed moves only between them. So the real ratio is
+only right in part 2, and wrong early ("13 of 294" at 19 s). Next: progress = max(real, estimate).
+`/completion` (native endpoint) has no `finish_reason` (it reports `stop_type`): those rows say "done".

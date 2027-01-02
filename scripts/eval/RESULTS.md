@@ -13,6 +13,7 @@ every 2 s and an `adb shell` CPU sample per phone every 6 s; it was open in a br
 | v0.18.1, `-t 4` | 9.39 | 2.48 |
 | v0.19.0, dashboard on | 9.10 | 2.45 |
 | v0.20.0, dashboard with charts (run 2, right after a reload + warm) | 8.93 | 2.47 |
+| v0.21.0, request history (run 2) | 8.85 | 2.45 |
 
 Within noise. No `smart.py`: nothing about the model or its math changed. The proxy's `Stats` read
 the same 9.10 / 2.45 from llama-server's timings as speed.py did.
