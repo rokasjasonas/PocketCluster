@@ -204,7 +204,12 @@ phones are workers — see `host/README.md`.
   last 4 KB of each 200 reply for `"timings"`). "Capped" = scaling_max < 90 % of cpuinfo_max: Samsung
   trims little cores to 1728/1824 permanently. The Red Magic hides its little cores' scaling_max (0 =
   unknown). Page hides "thermal N" unless the phone is ≥ 38 °C (vbat false alarm). `pocketcluster-host
-  dashboard` runs the page alone against a running supervisor. In the NAS container, LAN access needs
+  dashboard` runs the page alone against a running supervisor. v0.20.0: status line = pure `Activity.of`
+  (state.json state incl. new "preparing" + `/slots` + phones' receive progress weighted by planned MB +
+  `WarmProgress` + guard), RAM now (per device: held by PocketCluster / other / free; host = llama-server
+  RSS, which counts touched engram pages) and a 1-hour history (10 s points, in memory: restarts with
+  the host), context bar + history from `/slots` (used = n_prompt_tokens + n_decoded; stays after a
+  request = what the KV cache holds). In the NAS container, LAN access needs
   `dashboardListen=0.0.0.0` + a published port (container `pc-dash`, socat on `cloudcli_default`).
 - The host reads host.properties ONCE at start: killing llama-server makes hostd restart it with the
   OLD args. Restart hostd itself after a config change.

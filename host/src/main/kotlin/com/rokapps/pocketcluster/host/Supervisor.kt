@@ -180,7 +180,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
             cfg.listen, cfg.port, cfg.serverPort, ApiProxy.promptText(cfg), ::log,
             slim = cfg.prompt == PromptMode.SLIM, gate = { if (cfg.guard) guard.holding else null }, maxWaitS = cfg.guardWaitS,
         ).start()
-        if (cfg.dashboard) runCatching { Dashboard(cfg, adb, stateFile, File(stateDir, "supervisor.log"), ::apiKey).start() }
+        if (cfg.dashboard) runCatching { Dashboard(cfg, adb, stateFile, File(stateDir, "supervisor.log"), ::apiKey) { if (cfg.guard) guard.holding else null }.start() }
             .onFailure { log("dashboard did not start: ${it.message}") }
         var failures = 0
         while (true) {
@@ -194,7 +194,9 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
 
     /** One plan → load → serve cycle; returns why it ended. */
     private fun runOnce(): String {
-        val phones = candidates().mapNotNull(::prepare)
+        val found = candidates()
+        if (found.isNotEmpty()) writeState("preparing", "getting ${found.size} phone(s) ready (free RAM, start workers)")
+        val phones = found.mapNotNull(::prepare)
         if (phones.isEmpty()) {
             writeState("waiting", "no USB phone with PocketCluster")
             return "waiting for phones (plug one in, enable USB debugging)"
@@ -334,7 +336,10 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         if (ranges.isEmpty()) return
         Thread {
             val t0 = System.currentTimeMillis()
-            val bytes = runCatching { ranges.sumOf { Warm.read(it) } }.getOrElse { log("warming the lookup table failed: ${it.message}"); return@Thread }
+            WarmProgress.start(ranges.sumOf { it.length })
+            val bytes = runCatching { ranges.sumOf { Warm.read(it, onRead = WarmProgress::add) } }
+                .also { WarmProgress.finish() }
+                .getOrElse { log("warming the lookup table failed: ${it.message}"); return@Thread }
             log("warmed the %.1f GB lookup table in %ds (tokens read it from the file cache now, not the disk)"
                 .format(bytes / 1e9, (System.currentTimeMillis() - t0) / 1000))
         }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; name = "warm-lookup"; start() }

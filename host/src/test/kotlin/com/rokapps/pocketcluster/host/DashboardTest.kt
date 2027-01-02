@@ -1,6 +1,8 @@
 package com.rokapps.pocketcluster.host
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -57,5 +59,37 @@ data: [DONE]
         assertEquals(42L, Stats.at)
         assertFalse(Stats.scan("""{"object":"list","data":[]}"""))
         assertEquals("a reply without timings leaves the last speed", 2.5, Stats.genTps, 1e-9)
+    }
+
+    private fun slot(processing: Boolean, prompt: Int = 2520, processed: Int = 0, cache: Int = 0, decoded: Int = 0) =
+        Activity.Slot(processing, 16384, prompt, processed, cache, decoded)
+
+    @Test fun `activity follows the supervisor state and the slot`() {
+        assertEquals("waiting", Activity.of("waiting", "no USB phone", 0, null, null, null, null).code)
+        assertEquals("preparing", Activity.of("preparing", "", 0, null, null, null, null).code)
+        val loading = Activity.of("loading", "", 125, null, 0.4, null, null)
+        assertEquals("loading", loading.code)
+        assertEquals(0.4, loading.progress!!, 1e-9)
+        assertTrue(loading.detail, loading.detail.contains("2 min"))
+        assertNull("weights all sent: warming up, no bar", Activity.of("loading", "", 30, null, 1.0, null, null).progress)
+        assertEquals("idle", Activity.of("ready", "", 0, slot(false, decoded = 40), null, null, null).code)
+        val reading = Activity.of("ready", "", 0, slot(true, processed = 1000, cache = 260), null, null, null)
+        assertEquals("reading", reading.code)
+        assertEquals(0.5, reading.progress!!, 1e-9)
+        assertEquals("generating", Activity.of("ready", "", 0, slot(true, processed = 2520, decoded = 3), null, 0.3, "S22 is hot").code)
+        assertEquals("held", Activity.of("ready", "", 0, slot(false), null, 0.3, "S22 is hot").code)
+        assertEquals("warming", Activity.of("ready", "", 0, slot(false), null, 0.3, null).code)
+    }
+
+    @Test fun `context used is prompt plus generated, capped at the window`() {
+        assertEquals(2560, slot(false, decoded = 40).used)
+        assertEquals(16384, Activity.Slot(true, 16384, 16000, 0, 0, 900).used)
+    }
+
+    @Test fun `weights progress is weighted by each phone's planned MB`() {
+        fun st(phase: String, p: Double? = null) = JSONObject().put("activityPhase", phase).also { o -> p?.let { o.put("progress", it) } }
+        val w = Activity.weights(listOf(11000L to st("Receiving", 0.5), 3000L to st("Loaded"), 2000L to st("Waiting"), 2000L to null))
+        assertEquals((5500 + 3000) / 18000.0, w!!, 1e-9)
+        assertNull(Activity.weights(emptyList()))
     }
 }

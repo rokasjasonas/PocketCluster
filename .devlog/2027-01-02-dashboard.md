@@ -61,3 +61,32 @@ slower than USB does. Verdict given: no hubs; the Red Magic's clock cap (193 of 
 
 Lesson: the dashboard's "USB RTT" is a health check of the adb tunnel + status server, not the
 latency RPC pays. Don't quote it as link latency.
+
+## Later: charts and a status line (v0.20.0)
+
+Asked for: charts of RAM available + used by PocketCluster, context available + used, and the
+current status (idle, loading, generating, …).
+
+- **Status is one pure function**, `Activity.of(state, note, elapsed, slot, weights, warm, held)`,
+  so each case is a unit test. Sources: the supervisor state (now also writes `preparing` while it
+  squeezes and starts workers), llama-server `/slots`, each phone's receive progress weighted by its
+  planned MB, a new `WarmProgress` counter fed by `Warm.read(onRead = …)`, and the guard. Order
+  matters: a running request beats "holding" and "warming" (both only gate *new* work).
+- **`/slots` has everything for context**: `n_ctx`, `n_prompt_tokens`, `n_prompt_tokens_cache`,
+  `n_prompt_tokens_processed`, `next_token[0].n_decoded`. Used = prompt + decoded; after a request the
+  numbers stay, which is honestly what the KV cache still holds. `n_decoded == 0` while processing =
+  reading the prompt, progress = (cache + processed) / prompt.
+- **History lives in the host's memory**: one point every 10 s, 360 points = an hour, gone on restart.
+  Good enough for "what happened during that request"; not a metrics database.
+- Forms, from the dataviz rules: RAM now = a meter list (one segmented bar per device, the PocketCluster
+  part in that device's colour, then other + free); over time = one line per device with a
+  Free / Used-by-PocketCluster toggle (one axis, never two); context now = one segmented bar on a
+  single blue ramp (cached → read → generated → free); context over time = a line with a dashed
+  reference line at the window. Device colours are the validated categorical slots in token order
+  (validator: all checks pass on the #151b23 panel).
+- Gotchas while drawing: axis steps picked in MB gave 2.4 / 4.9 GB gridlines (step in display units
+  now), a fixed top (the window) got rounded up to 20K (fixed tops stay exact), phone width collided
+  the time ticks, and an in-bar label "1,6…" got cut: labels are measured against the block's pixel
+  width and left to the tooltip when they don't fit.
+
+![charts](assets/2027-01-02-dashboard-charts.png)

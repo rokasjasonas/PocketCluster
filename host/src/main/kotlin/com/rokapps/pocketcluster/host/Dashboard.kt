@@ -87,15 +87,71 @@ object Stats {
         .put("promptN", promptN).put("genN", genN).put("at", at).put("requests", requests)
 }
 
+/** What the cluster is doing right now, in one word: the page's status line ([of] is pure, see DashboardTest). */
+data class Activity(val code: String, val label: String, val detail: String, val progress: Double?) {
+    /** llama-server's one slot, from `/slots`. */
+    data class Slot(val processing: Boolean, val nCtx: Int, val nPrompt: Int, val nProcessed: Int, val nCache: Int, val nDecoded: Int) {
+        /** Tokens in the KV cache: the prompt plus what was generated (the last request's, once it is done). */
+        val used get() = (nPrompt + nDecoded).coerceAtMost(nCtx)
+    }
+
+    companion object {
+        /**
+         * [weights] = share of the model the phones have received (0..1, null = not loading), [warm] =
+         * share of the lookup table read into the file cache (null = not warming), [held] = why the guard
+         * holds new requests.
+         */
+        fun of(state: String, note: String, elapsedS: Long, slot: Slot?, weights: Double?, warm: Double?, held: String?): Activity {
+            fun mins(s: Long) = if (s < 90) "${s}s" else "${s / 60} min"
+            return when (state) {
+                "stopped" -> Activity("stopped", "Stopped", note, null)
+                "waiting" -> Activity("waiting", "Waiting for phones", note, null)
+                "failed" -> Activity("failed", "Failed", note, null)
+                "preparing" -> Activity("preparing", "Preparing phones", note, null)
+                "loading" ->
+                    if (weights != null && weights < 0.995) Activity("loading", "Loading model", "sending weights to the phones · ${mins(elapsedS)}", weights)
+                    else Activity("loading", "Loading model", "weights sent, warming up · ${mins(elapsedS)}", null)
+                "ready" -> when {
+                    slot?.processing == true && slot.nDecoded == 0 -> {
+                        val done = slot.nCache + slot.nProcessed
+                        Activity("reading", "Reading prompt", "$done of ${slot.nPrompt} tokens", if (slot.nPrompt > 0) done.toDouble() / slot.nPrompt else null)
+                    }
+                    slot?.processing == true -> Activity("generating", "Generating", "${slot.nDecoded} tokens so far", null)
+                    held != null -> Activity("held", "Holding requests", held, null)
+                    warm != null -> Activity("warming", "Warming cache", "reading the lookup table into RAM; requests are served meanwhile", warm)
+                    else -> Activity("idle", "Idle", "ready for requests", null)
+                }
+                else -> Activity("unknown", state.ifEmpty { "Unknown" }, note, null)
+            }
+        }
+
+        /** Share of the model the phones hold: each phone's receive progress, weighted by its planned MB. */
+        fun weights(parts: List<Pair<Long, JSONObject?>>): Double? {
+            val total = parts.sumOf { it.first }
+            if (total <= 0) return null
+            return parts.sumOf { (mb, st) ->
+                val p = when (st?.optString("activityPhase")) {
+                    "Receiving" -> st.optDouble("progress", 0.0).takeIf { it.isFinite() } ?: 0.0
+                    "Loaded", "Computing" -> 1.0
+                    else -> 0.0
+                }
+                mb * p
+            } / total
+        }
+    }
+}
+
 /**
- * A read-only web page of the cluster (`dashboard=true`, http://dashboardListen:dashboardPort/): every
- * device in token order with its layers, RAM, CPU cores and clock caps, temperature, battery, USB round
- * trip, plus live speed and the supervisor's log. The rack idea comes from The-Geek-Freaks'
- * smartphone-llm-cluster dashboard (MIT); this is a new page on PocketCluster's own data.
+ * A read-only web page of the cluster (`dashboard=true`, http://dashboardListen:dashboardPort/): what it
+ * is doing, RAM and context use (now and over the last hour), every device in token order with its
+ * layers, CPU cores and clock caps, temperature, battery, USB round trip, live speed and the log. The
+ * rack idea comes from The-Geek-Freaks' smartphone-llm-cluster dashboard (MIT); this is a new page on
+ * PocketCluster's own data.
  *
  * Its data: the state file the Supervisor writes, each phone's `/status` through the adb forwards
- * (timed: that is the USB round trip), one `adb shell` [CpuProbe] per phone every [CPU_EVERY_MS],
- * llama-server's `/slots` (tokens decoded so far → live tok/s) and [Stats].
+ * (timed: a health check of the tunnel, not the RPC latency), one `adb shell` [CpuProbe] per phone
+ * every [CPU_EVERY_MS], llama-server's `/slots` (context use, prompt progress, tokens decoded → live
+ * tok/s), [Stats], [WarmProgress] and the guard.
  */
 class Dashboard(
     private val cfg: Config,
@@ -103,16 +159,20 @@ class Dashboard(
     private val stateFile: File,
     private val logFile: File,
     private val apiKey: () -> String?,
+    private val held: () -> String? = { null },
 ) {
     private data class PhoneView(
         val status: JSONObject?, val rttMs: Long, val sample: CpuProbe.Sample?, val loads: Map<Int, Int>,
         val statusAt: Long, val cpuAt: Long,
     )
 
+    /** One history sample: per device (serial, or "host") MB available and MB held by PocketCluster. */
+    private data class Point(val t: Long, val mem: Map<String, Pair<Long, Long>>, val ctxUsed: Int)
+
     private val views = ConcurrentHashMap<String, PhoneView>()
+    private val history = ArrayDeque<Point>()
     @Volatile private var live: Double? = null
-    @Volatile private var processing = false
-    @Volatile private var decoded = 0
+    @Volatile private var slot: Activity.Slot? = null
     private var server: HttpServer? = null
 
     fun start() {
@@ -143,9 +203,11 @@ class Dashboard(
     private fun sampleLoop() {
         var lastSlot = 0L
         var lastDecoded = -1
+        var lastHistory = 0L
         while (true) {
             runCatching {
-                val phones = state().optJSONArray("phones") ?: JSONArray()
+                val st = state()
+                val phones = st.optJSONArray("phones") ?: JSONArray()
                 val now = System.currentTimeMillis()
                 for (i in 0 until phones.length()) {
                     val p = phones.getJSONObject(i)
@@ -166,16 +228,36 @@ class Dashboard(
                     }
                     views[serial] = PhoneView(status, if (status != null) rtt else -1, sample, loads, if (status != null) now else old?.statusAt ?: 0, cpuAt)
                 }
-                // live speed: tokens decoded by the one slot since the last look
-                val slots = runCatching { JSONArray(get("http://127.0.0.1:${cfg.serverPort}/slots", 2000, auth = true)) }.getOrNull()
-                val slot = slots?.optJSONObject(0)
-                processing = slot?.optBoolean("is_processing") == true
-                val n = slot?.optJSONArray("next_token")?.optJSONObject(0)?.optInt("n_decoded") ?: 0
+                // the one slot: context use, prompt progress, and live speed from tokens decoded since the last look
+                val o = if (st.optString("state") == "ready")
+                    runCatching { JSONArray(get("http://127.0.0.1:${cfg.serverPort}/slots", 2000, auth = true)) }.getOrNull()?.optJSONObject(0) else null
+                val sl = o?.let {
+                    Activity.Slot(it.optBoolean("is_processing"), it.optInt("n_ctx"), it.optInt("n_prompt_tokens"), it.optInt("n_prompt_tokens_processed"),
+                        it.optInt("n_prompt_tokens_cache"), it.optJSONArray("next_token")?.optJSONObject(0)?.optInt("n_decoded") ?: 0)
+                }
+                slot = sl
+                val processing = sl?.processing == true
+                val n = sl?.nDecoded ?: 0
                 val t = System.currentTimeMillis()
-                live = if (processing && lastDecoded in 0..n && n > lastDecoded && lastSlot > 0) (n - lastDecoded) * 1000.0 / (t - lastSlot) else if (processing) live else null
-                decoded = n; lastDecoded = if (processing) n else -1; lastSlot = t
+                live = if (processing && lastDecoded in 0 until n && lastSlot > 0) (n - lastDecoded) * 1000.0 / (t - lastSlot) else if (processing && n > 0) live else null
+                lastDecoded = if (processing) n else -1; lastSlot = t
+                if (t - lastHistory >= HISTORY_MS) { lastHistory = t; record(t, phones, sl, st.optLong("pid")) }
             }
             Thread.sleep(SAMPLE_MS)
+        }
+    }
+
+    private fun record(t: Long, phones: JSONArray, sl: Activity.Slot?, pid: Long) {
+        val mem = LinkedHashMap<String, Pair<Long, Long>>()
+        mem["host"] = Supervisor.memAvailableMb() to rssMb(pid)
+        for (i in 0 until phones.length()) {
+            val serial = phones.getJSONObject(i).optString("serial")
+            val s = views[serial]?.status ?: continue
+            mem[serial] = s.optLong("availMb") to s.optLong("heldMb")
+        }
+        synchronized(history) {
+            history.addLast(Point(t, mem, sl?.used ?: 0))
+            while (history.size > HISTORY_POINTS) history.removeFirst()
         }
     }
 
@@ -186,15 +268,26 @@ class Dashboard(
         try { return c.inputStream.bufferedReader().readText() } finally { c.disconnect() }
     }
 
+    private fun rssMb(pid: Long): Long = if (pid > 0) runCatching {
+        File("/proc/$pid/status").readLines().first { it.startsWith("VmRSS:") }.split(Regex("\\s+"))[1].toLong() / 1024
+    }.getOrDefault(0) else 0
+
     fun snapshot(): JSONObject {
         val st = state()
         val now = System.currentTimeMillis()
         val phones = st.optJSONArray("phones") ?: JSONArray()
+        val shares = st.optJSONArray("shares") ?: JSONArray()
         val outPhones = JSONArray()
+        val loadByRpc = HashMap<Int, Long>()
+        for (i in 0 until shares.length()) shares.getJSONObject(i).let { s ->
+            s.optString("endpoint").substringAfterLast(':').toIntOrNull()?.takeIf { !s.optBoolean("isLocal") }?.let { loadByRpc[it] = s.optLong("loadMb") }
+        }
+        val weightParts = ArrayList<Pair<Long, JSONObject?>>()
         for (i in 0 until phones.length()) {
             val p = phones.getJSONObject(i)
             val v = views[p.optString("serial")]
-            val o = JSONObject().put("name", p.optString("name")).put("rpcPort", p.optInt("rpcPort")).put("version", p.optString("version"))
+            loadByRpc[p.optInt("rpcPort")]?.let { weightParts.add(it to v?.status) }
+            val o = JSONObject().put("key", p.optString("serial")).put("name", p.optString("name")).put("rpcPort", p.optInt("rpcPort")).put("version", p.optString("version"))
                 .put("rttMs", v?.rttMs ?: -1).put("seenAgoMs", v?.statusAt?.takeIf { it > 0 }?.let { now - it } ?: -1)
             v?.status?.let { s -> o.put("status", JSONObject().also { w -> STATUS_KEYS.forEach { k -> if (s.has(k)) w.put(k, s.get(k)) } }) }
             val cores = JSONArray()
@@ -207,39 +300,62 @@ class Dashboard(
             }
             outPhones.put(o.put("cores", cores))
         }
-        val pid = st.optLong("pid")
-        val rssMb = if (pid > 0) runCatching {
-            File("/proc/$pid/status").readLines().first { it.startsWith("VmRSS:") }.split(Regex("\\s+"))[1].toLong() / 1024
-        }.getOrDefault(0) else 0
+        val state = st.optString("state")
+        val since = st.optLong("since")
+        val sl = slot
+        val warm = WarmProgress.takeIf { it.running && it.total > 0 }?.let { it.done.toDouble() / it.total }
+        val act = Activity.of(state, st.optString("note"), if (since > 0) (now - since) / 1000 else 0, sl,
+            if (state == "loading") Activity.weights(weightParts) else null, warm, held())
         val log = runCatching { logFile.readLines().takeLast(14) }.getOrDefault(emptyList())
+        val hist = synchronized(history) { history.toList() }
+        val keys = LinkedHashSet<String>().apply { hist.forEach { addAll(it.mem.keys) } }
+        val histJson = JSONObject().put("t", JSONArray(hist.map { it.t })).put("ctxUsed", JSONArray(hist.map { it.ctxUsed }))
+            .put("mem", JSONObject().also { m ->
+                keys.forEach { k ->
+                    m.put(k, JSONObject()
+                        .put("avail", JSONArray(hist.map { it.mem[k]?.first ?: JSONObject.NULL }))
+                        .put("used", JSONArray(hist.map { it.mem[k]?.second ?: JSONObject.NULL })))
+                }
+            })
         return JSONObject()
             .put("now", now)
+            .put("activity", JSONObject().put("code", act.code).put("label", act.label).put("detail", act.detail).put("progress", act.progress ?: JSONObject.NULL))
             .put("host", JSONObject().put("name", Supervisor.hostName()).put("version", st.optString("version")).put("llamaTag", st.optString("llamaTag"))
-                .put("state", st.optString("state")).put("note", st.optString("note")).put("since", st.optLong("since"))
+                .put("state", state).put("note", st.optString("note")).put("since", since)
                 .put("model", st.optString("model")).put("ctx", st.optInt("ctx")).put("kv", st.optString("kv")).put("split", st.optString("split"))
                 .put("nLayers", st.optInt("nLayers")).put("hostOutputMb", st.optLong("hostOutputMb"))
-                .put("memAvailMb", Supervisor.memAvailableMb()).put("serverRssMb", rssMb))
-            .put("shares", st.optJSONArray("shares") ?: JSONArray())
+                .put("memAvailMb", Supervisor.memAvailableMb()).put("memTotalMb", memTotalMb()).put("serverRssMb", rssMb(st.optLong("pid"))))
+            .put("shares", shares)
             .put("phones", outPhones)
-            .put("speed", JSONObject().put("processing", processing).put("liveTps", live ?: JSONObject.NULL).put("decoded", decoded).put("last", Stats.json()))
+            .put("context", sl?.let { JSONObject().put("nCtx", it.nCtx).put("used", it.used).put("prompt", it.nPrompt).put("cached", it.nCache)
+                .put("processed", it.nProcessed).put("generated", it.nDecoded).put("processing", it.processing) } ?: JSONObject().put("nCtx", st.optInt("ctx")).put("used", 0))
+            .put("speed", JSONObject().put("processing", sl?.processing == true).put("liveTps", live ?: JSONObject.NULL).put("decoded", sl?.nDecoded ?: 0).put("last", Stats.json()))
+            .put("history", histJson)
             .put("log", JSONArray(log))
     }
+
+    private fun memTotalMb(): Long = runCatching {
+        File("/proc/meminfo").readLines().first { it.startsWith("MemTotal:") }.split(Regex("\\s+"))[1].toLong() / 1024
+    }.getOrDefault(0)
 
     companion object {
         /** The page for a supervisor that runs elsewhere (another process, an older build without it). */
         fun standalone(cfg: Config) {
             val dir = Config.STATE_DIR
-            Dashboard(cfg, Adb(), java.io.File(dir, "state.json"), java.io.File(dir, "supervisor.log")) {
+            Dashboard(cfg, Adb(), java.io.File(dir, "state.json"), java.io.File(dir, "supervisor.log"), {
                 cfg.apiKeyFile?.takeIf { it.isFile }?.readLines()?.firstOrNull { it.isNotBlank() }?.trim()
-            }.start()
+            }).start()
         }
 
         const val SAMPLE_MS = 2000L
         const val CPU_EVERY_MS = 6000L
+        /** History: one point every 10 s, the last hour. */
+        const val HISTORY_MS = 10_000L
+        const val HISTORY_POINTS = 360
         /** The /status fields the page uses (never the whole object: a phone may grow private fields). */
         val STATUS_KEYS = listOf(
             "role", "availMb", "totalMb", "limitMb", "batteryPct", "charging", "tempC", "thermal", "cpuCores",
-            "activity", "activityPhase", "activityDetail", "heldMb", "weightsMb", "allocatedMb", "stepsPerSec", "connections", "soc",
+            "activity", "activityPhase", "activityDetail", "progress", "heldMb", "weightsMb", "allocatedMb", "stepsPerSec", "connections", "soc",
         )
     }
 }

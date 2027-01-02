@@ -6,29 +6,92 @@
 <title>PocketCluster</title>
 <style>
   :root {
-    --bg: #0d1117; --panel: #151b23; --panel2: #1c2430; --line: #2a3441; --text: #e6edf3; --dim: #8b98a8;
-    --ok: #3fb950; --warn: #d29922; --bad: #f85149; --accent: #58a6ff; --accent2: #bc8cff;
+    color-scheme: dark;
+    --bg: #0d1117; --panel: #151b23; --panel2: #1c2430; --line: #2a3441; --grid: #243040; --text: #e6edf3; --dim: #8b98a8;
+    /* status palette (reserved: never a series color; always with an icon + label) */
+    --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d; --accent: #338ced;
+    /* one blue ramp for the context bar (ordinal: cached → new prompt → generated) */
+    --ctx-cached: #1b64be; --ctx-read: #338ced; --ctx-gen: #84b9f3;
+    --other: #4a5565; --track: #222c39;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   header { display: flex; align-items: center; gap: 14px; padding: 14px 22px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
   header h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
   header .sub { color: var(--dim); font-size: 13px; }
-  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel2); border: 1px solid var(--line); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
-  .ok .dot { background: var(--ok); } .warn .dot { background: var(--warn); } .bad .dot { background: var(--bad); }
   header .spacer { flex: 1; }
+  .sub { color: var(--dim); font-size: 12px; }
   main { padding: 18px 22px 30px; max-width: 1500px; margin: 0 auto; }
+
+  /* status line */
+  .now { display: flex; gap: 18px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; margin-bottom: 14px; flex-wrap: wrap; }
+  .now .icon { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 17px; font-weight: 700; color: #0d1117; flex: 0 0 auto; }
+  .now .label { font-size: 24px; font-weight: 650; }
+  .now .detail { color: var(--dim); font-size: 13px; }
+  .now .grow { flex: 1 1 260px; min-width: 0; }
+  .now .meter { flex: 1 1 280px; max-width: 520px; }
+  .meter .track { height: 8px; border-radius: 4px; background: #1d3554; overflow: hidden; }
+  .meter .fill { height: 100%; border-radius: 4px; background: var(--accent); transition: width .6s; }
+  .meter .pct { font-size: 12px; color: var(--dim); margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .s-good .icon { background: var(--good); } .s-warning .icon { background: var(--warning); } .s-serious .icon { background: var(--serious); }
+  .s-critical .icon { background: var(--critical); } .s-accent .icon { background: var(--accent); } .s-dim .icon { background: var(--dim); }
+
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 18px; }
   .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
-  .kpi .k { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; }
-  .kpi .v { font-size: 26px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .kpi .k { color: var(--dim); font-size: 12px; }
+  .kpi .v { font-size: 26px; font-weight: 650; margin-top: 4px; }
   .kpi .v small { font-size: 13px; color: var(--dim); font-weight: 500; }
   .kpi .s { color: var(--dim); font-size: 12px; margin-top: 2px; min-height: 16px; }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--dim); margin: 22px 0 10px; font-weight: 600; }
-  .path { display: flex; height: 34px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: var(--panel); }
-  .path div { display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; border-right: 1px solid var(--bg); min-width: 0; padding: 0 6px; }
-  .path div:last-child { border-right: 0; }
+  h2 span { text-transform: none; letter-spacing: 0; font-weight: 500; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .panel h3 { margin: 0 0 2px; font-size: 15px; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  .grid2w { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 14px; }
+  @media (max-width: 960px) { .grid2, .grid2w { grid-template-columns: 1fr; } }
+
+  /* legends */
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--dim); margin: 8px 0 10px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .legend i.line { height: 2px; width: 14px; border-radius: 1px; }
+
+  /* meter list: RAM per device */
+  .mrow { display: grid; grid-template-columns: 130px minmax(0, 1fr) 210px; gap: 12px; align-items: center; margin: 9px 0; font-size: 13px; }
+  .mrow .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 7px; }
+  .mrow .n i { width: 10px; height: 10px; border-radius: 3px; flex: 0 0 auto; }
+  .mrow .fig { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; font-size: 12px; }
+  .mrow .fig b { color: var(--text); font-weight: 600; }
+  @media (max-width: 620px) { .mrow { grid-template-columns: 1fr auto; } .mrow .seg { grid-column: 1 / -1; grid-row: 2; } }
+  .seg { display: flex; gap: 2px; height: 14px; }
+  .seg div { height: 100%; border-radius: 4px; min-width: 0; cursor: default; }
+  .seg div:hover { filter: brightness(1.25); }
+  .seg.tall { height: 28px; }
+  .seg.tall div { display: flex; align-items: center; padding-left: 8px; font-size: 12px; font-weight: 600; color: #0d1117; white-space: nowrap; overflow: hidden; }
+  .seg.tall div.free { color: var(--dim); font-weight: 500; }
+
+  /* charts */
+  .chart { position: relative; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart text { fill: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .tip { position: absolute; pointer-events: none; background: #0d1117ee; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; min-width: 150px; display: none; z-index: 5; font-variant-numeric: tabular-nums; }
+  .tip .h { color: var(--dim); margin-bottom: 4px; }
+  .tip .r { display: flex; justify-content: space-between; gap: 14px; align-items: center; }
+  .tip .r span { display: inline-flex; gap: 6px; align-items: center; }
+  .tip .r i { width: 10px; height: 2px; display: inline-block; }
+  .seg-ctl { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+  .seg-ctl button { background: transparent; color: var(--dim); border: 0; padding: 4px 11px; font: inherit; font-size: 12px; cursor: pointer; }
+  .seg-ctl button.on { background: var(--panel2); color: var(--text); }
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .empty { color: var(--dim); font-size: 13px; padding: 30px 0; text-align: center; }
+  details { margin-top: 10px; font-size: 12px; color: var(--dim); }
+  details summary { cursor: pointer; }
+  details table { margin-top: 6px; }
+
+  /* token path + rack */
+  .path { display: flex; gap: 2px; height: 30px; }
+  .path div { display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; padding: 0 6px; border-radius: 4px; background: var(--panel2); }
+  .path div span { overflow: hidden; text-overflow: ellipsis; }
   .pathnote { color: var(--dim); font-size: 12px; margin-top: 6px; }
   .rack { display: flex; gap: 14px; overflow-x: auto; padding: 4px 2px 10px; }
   .dev { flex: 0 0 200px; background: var(--panel); border: 1px solid var(--line); border-radius: 22px; padding: 12px 12px 14px; cursor: pointer; position: relative; transition: border-color .15s; }
@@ -39,51 +102,86 @@
   .dev.host { border-radius: 10px; }
   .dev.host .notch { width: 100%; height: 3px; }
   .dev .name { font-weight: 650; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .dev .role { color: var(--dim); font-size: 12px; margin-bottom: 8px; }
-  .dev .big { font-size: 30px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .dev .role { color: var(--dim); font-size: 12px; margin-bottom: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dev .big { font-size: 30px; font-weight: 650; }
   .dev .big small { font-size: 12px; color: var(--dim); font-weight: 500; }
   .badges { display: flex; gap: 5px; flex-wrap: wrap; min-height: 20px; margin: 6px 0 8px; }
   .b { font-size: 11px; font-weight: 650; padding: 1px 7px; border-radius: 5px; background: var(--panel2); color: var(--dim); border: 1px solid var(--line); }
-  .b.warn { color: var(--warn); border-color: #5a4515; } .b.bad { color: var(--bad); border-color: #6b2622; } .b.ok { color: var(--ok); border-color: #1f5128; } .b.acc { color: var(--accent); border-color: #1d4270; }
+  .b.warn { color: var(--warning); border-color: #5a4515; } .b.bad { color: #ff6b6b; border-color: #6b2622; } .b.acc { color: #6aabf1; border-color: #1d4270; }
   .cores { display: flex; gap: 3px; align-items: flex-end; height: 34px; margin: 6px 0 10px; }
   .cores span { flex: 1; background: var(--panel2); border-radius: 2px; position: relative; height: 100%; overflow: hidden; }
   .cores span i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); }
-  .cores span.cap i { background: var(--warn); }
+  .cores span.cap i { background: var(--warning); }
   .row { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); margin-top: 3px; font-variant-numeric: tabular-nums; }
   .row b { color: var(--text); font-weight: 600; }
-  .bar { height: 6px; border-radius: 3px; background: var(--panel2); overflow: hidden; margin-top: 4px; }
-  .bar i { display: block; height: 100%; background: var(--accent2); }
-  .grid2 { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 14px; }
-  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-  .panel h3 { margin: 0 0 10px; font-size: 15px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-  td { padding: 4px 0; border-bottom: 1px solid var(--panel2); }
-  td:first-child { color: var(--dim); width: 44%; }
+  td, th { padding: 4px 6px 4px 0; border-bottom: 1px solid var(--panel2); text-align: left; }
+  th { color: var(--dim); font-weight: 500; }
+  .kv td:first-child { color: var(--dim); width: 44%; }
   .corerow { display: grid; grid-template-columns: 52px 1fr 180px; gap: 10px; align-items: center; font-size: 12px; margin: 5px 0; font-variant-numeric: tabular-nums; }
-  .corerow .bar { height: 10px; margin: 0; }
-  .corerow .bar i { background: var(--accent); }
-  .corerow.cap .bar i { background: var(--warn); }
+  .corerow .bar { height: 10px; border-radius: 3px; background: var(--panel2); overflow: hidden; }
+  .corerow .bar i { display: block; height: 100%; background: var(--accent); }
+  .corerow.cap .bar i { background: var(--warning); }
   .corerow .f { color: var(--dim); text-align: right; }
-  .corerow.cap .f { color: var(--warn); }
+  .corerow.cap .f { color: var(--warning); }
   pre { margin: 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #c9d4df; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
   footer { color: var(--dim); font-size: 12px; margin-top: 26px; }
   footer a { color: var(--dim); }
-  .err { color: var(--bad); }
+  .err { color: #ff6b6b; }
 </style>
 </head>
 <body>
 <header>
   <h1>PocketCluster</h1>
-  <span class="pill" id="state"><span class="dot"></span><span>…</span></span>
   <span class="sub" id="model"></span>
   <span class="spacer"></span>
   <span class="sub" id="ver"></span>
 </header>
 <main>
+  <div class="now" id="now" role="status" aria-live="polite">
+    <div class="icon" id="nowIcon">·</div>
+    <div class="grow"><div class="label" id="nowLabel">…</div><div class="detail" id="nowDetail"></div></div>
+    <div class="meter" id="nowMeter" hidden><div class="track"><div class="fill" id="nowFill"></div></div><div class="pct" id="nowPct"></div></div>
+  </div>
+
   <div class="kpis" id="kpis"></div>
 
-  <h2>Token path <span style="text-transform:none;letter-spacing:0">— every token visits each device in this order; width = layers</span></h2>
+  <h2>Memory</h2>
+  <div class="grid2w">
+    <div class="panel">
+      <h3>RAM now</h3>
+      <div class="sub">Each device's RAM: what PocketCluster holds (the model's layers, KV cache, buffers), everything else, and what is free.</div>
+      <div class="legend"><span><i style="background:linear-gradient(90deg,#338ced,#e76624,#00a888)"></i>held by PocketCluster (device colour)</span><span><i style="background:var(--other)"></i>other apps + system</span><span><i style="background:var(--track)"></i>free</span></div>
+      <div id="ramNow"></div>
+    </div>
+    <div class="panel">
+      <div class="row-between">
+        <h3 id="ramHistTitle">RAM free, last hour</h3>
+        <div class="seg-ctl" role="group" aria-label="RAM measure"><button data-m="avail" class="on">Free</button><button data-m="used">Used by PocketCluster</button></div>
+      </div>
+      <div class="legend" id="ramLegend"></div>
+      <div class="chart" id="ramChart"></div>
+      <details><summary>Table</summary><div id="ramTable"></div></details>
+    </div>
+  </div>
+
+  <h2>Context <span id="ctxSub"></span></h2>
+  <div class="grid2w">
+    <div class="panel">
+      <h3 id="ctxTitle">Context window</h3>
+      <div class="sub" id="ctxNote">The conversation the model holds: prompt tokens (reused from cache, or newly read) plus generated tokens, out of the window.</div>
+      <div class="legend"><span><i style="background:var(--ctx-cached)"></i>prompt, from cache</span><span><i style="background:var(--ctx-read)"></i>prompt, read</span><span><i style="background:var(--ctx-gen)"></i>generated</span><span><i style="background:var(--track)"></i>free</span></div>
+      <div class="seg tall" id="ctxBar" role="img"></div>
+      <div class="row" style="margin-top:8px"><span id="ctxUsed"></span><span id="ctxFree"></span></div>
+    </div>
+    <div class="panel">
+      <h3>Context used, last hour</h3>
+      <div class="sub">Tokens in the window at each moment; the dashed line is the window size.</div>
+      <div class="chart" id="ctxChart" style="margin-top:10px"></div>
+    </div>
+  </div>
+
+  <h2>Token path <span>— every token visits each device in this order; width = layers</span></h2>
   <div class="path" id="path"></div>
   <div class="pathnote" id="pathnote"></div>
 
@@ -102,39 +200,51 @@
   </div>
 
   <footer>
-    Read-only view of <code>pocketcluster-host</code>, refreshed every 2 s. CPU cores are sampled over adb every ~6 s;
-    amber cores run under a clock cap (policy max below the chip's max). USB RTT = one tiny <code>/status</code> request through the adb tunnel.
+    Read-only view of <code>pocketcluster-host</code>, refreshed every 2 s; history keeps one point every 10 s for an hour (it starts when the host starts).
+    CPU cores are sampled over adb every ~6 s; amber cores run under a clock cap (policy max below 90 % of the chip's).
+    USB RTT = one small <code>/status</code> request through the adb tunnel (a health check; the RPC link itself answers in 1.5–4.5 ms).
     The phone-rack idea comes from the dashboard of
     <a href="https://github.com/The-Geek-Freaks/smartphone-llm-cluster" target="_blank" rel="noopener">The-Geek-Freaks/smartphone-llm-cluster</a> (MIT).
     <span id="err" class="err"></span>
   </footer>
 </main>
 <script>
-const COLORS = ['#58a6ff', '#bc8cff', '#3fb950', '#d29922', '#f778ba', '#39c5cf', '#ff9b57', '#a5d6ff'];
-let selected = null, last = null;
+// Categorical slots, validated in this order on the dark panel (#151b23): device identity, fixed by token order.
+const COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+const STATUS = {
+  idle: ['s-good', '✓'], generating: ['s-accent', '▶'], reading: ['s-accent', '▶'], loading: ['s-warning', '↻'],
+  preparing: ['s-warning', '↻'], warming: ['s-warning', '↻'], held: ['s-serious', '!'], waiting: ['s-dim', '…'],
+  failed: ['s-critical', '✕'], stopped: ['s-dim', '■'], unknown: ['s-dim', '?'],
+};
+let selected = null, last = null, ramMeasure = 'avail';
+const hover = {};
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const gb = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
+const gb = mb => mb == null ? '–' : mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
 const num = (v, d = 1) => (v == null || !isFinite(v)) ? '–' : Number(v).toFixed(d);
+const int = v => v == null ? '–' : Math.round(v).toLocaleString('en-US');
 const ago = ms => ms < 0 ? 'never' : ms < 60000 ? Math.round(ms / 1000) + ' s' : ms < 3600000 ? Math.round(ms / 60000) + ' min' : (ms / 3600000).toFixed(1) + ' h';
+const hhmm = t => new Date(t).toTimeString().slice(0, 5);
+const hhmmss = t => new Date(t).toTimeString().slice(0, 8);
 const layersOf = s => s && s.first >= 0 ? s.last - s.first + 1 : 0;
 const layerText = s => s && s.first >= 0 ? (s.first === s.last ? 'layer ' + s.first : 'layers ' + s.first + '–' + s.last) : 'no layers';
+const short = n => String(n || '').replace(/^(Samsung|Google|Xiaomi|OnePlus|Motorola) /, '');
+/** Without the "(CDEF)" serial tail: for narrow labels (the full name stays in titles and the rack). */
+const shortest = n => short(n).replace(/ \([0-9A-Z]{4}\)$/, '');
 
-/** Devices in token order: the host (its share, or just itself), then phones in --rpc order, then phones not in the plan. */
+/** Devices in token order: the host, phones in --rpc order, then phones not in the plan. Color by that order. */
 function devices(st) {
   const byEndpoint = {};
   st.phones.forEach(p => byEndpoint['127.0.0.1:' + p.rpcPort] = p);
-  const out = [];
-  const localShare = st.shares.find(s => s.isLocal);
-  out.push({ host: true, name: st.host.name || 'host', share: localShare, key: 'host' });
+  const out = [{ host: true, name: st.host.name || 'host', share: st.shares.find(s => s.isLocal), key: 'host' }];
   const used = new Set();
   st.shares.filter(s => !s.isLocal).forEach(s => {
     const p = byEndpoint[s.endpoint];
-    if (p) used.add(p.rpcPort);
-    out.push({ host: false, name: p ? p.name : s.label, share: s, phone: p, key: s.endpoint });
+    if (p) used.add(p.key);
+    out.push({ host: false, name: p ? p.name : s.label, share: s, phone: p, key: p ? p.key : s.endpoint });
   });
-  st.phones.filter(p => !used.has(p.rpcPort)).forEach(p => out.push({ host: false, name: p.name, phone: p, key: '127.0.0.1:' + p.rpcPort }));
-  out.forEach((d, i) => d.color = COLORS[i % COLORS.length]);
+  st.phones.filter(p => !used.has(p.key)).forEach(p => out.push({ host: false, name: p.name, phone: p, key: p.key }));
+  out.forEach((d, i) => d.color = COLORS[Math.min(i, COLORS.length - 1)]);
   return out;
 }
 
@@ -143,6 +253,172 @@ function avgLoad(cores) {
   return l.length ? Math.round(l.reduce((a, b) => a + b, 0) / l.length) : null;
 }
 
+// ---------- status line ----------
+function renderNow(st) {
+  const a = st.activity, sp = st.speed;
+  const [cls, icon] = STATUS[a.code] || STATUS.unknown;
+  document.getElementById('now').className = 'now ' + cls;
+  document.getElementById('nowIcon').textContent = icon;
+  document.getElementById('nowLabel').textContent = a.label;
+  let detail = a.detail;
+  if (a.code === 'generating' && sp.liveTps != null) detail += ` · ${num(sp.liveTps, 2)} tok/s`;
+  if (a.code === 'generating' && st.context && st.context.prompt) detail += ` · prompt ${int(st.context.prompt)} tokens`;
+  document.getElementById('nowDetail').textContent = detail;
+  const m = document.getElementById('nowMeter');
+  if (a.progress != null) {
+    m.hidden = false;
+    document.getElementById('nowFill').style.width = (a.progress * 100).toFixed(1) + '%';
+    document.getElementById('nowPct').textContent = Math.floor(a.progress * 100) + ' %';
+  } else m.hidden = true;
+}
+
+// ---------- RAM now: meter list ----------
+function ramRows(st, devs) {
+  return devs.map(d => {
+    if (d.host) {
+      const total = st.host.memTotalMb, free = st.host.memAvailMb, held = Math.min(st.host.serverRssMb || 0, total);
+      return { d, total, free, held, other: Math.max(0, total - free - held), limit: null, note: 'llama-server resident memory (the mmapped lookup table counts once read)' };
+    }
+    const s = d.phone && d.phone.status;
+    if (!s || !s.totalMb) return { d, missing: true };
+    const held = s.heldMb || 0, free = s.availMb || 0, total = s.totalMb;
+    return { d, total, free, held, other: Math.max(0, total - free - held), limit: s.limitMb || null };
+  });
+}
+
+function renderRamNow(st, devs) {
+  const el = document.getElementById('ramNow');
+  el.innerHTML = ramRows(st, devs).map(r => {
+    const name = `<div class="n"><i style="background:${r.d.color}"></i><span title="${esc(r.d.name)}">${esc(shortest(r.d.name))}</span></div>`;
+    if (r.missing) return `<div class="mrow">${name}<div class="seg"></div><div class="fig">no answer</div></div>`;
+    const pct = v => (v / r.total * 100);
+    const part = (v, color, label) => v > 0
+      ? `<div style="width:${pct(v)}%;background:${color}" title="${esc(short(r.d.name))} · ${label}: ${gb(v)} (${Math.round(pct(v))} %)"></div>` : '';
+    return `<div class="mrow">${name}
+      <div class="seg" role="img" aria-label="${esc(short(r.d.name))}: ${gb(r.held)} held by PocketCluster, ${gb(r.other)} other, ${gb(r.free)} free of ${gb(r.total)}">
+        ${part(r.held, r.d.color, 'held by PocketCluster')}${part(r.other, 'var(--other)', 'other apps + system')}${part(r.free, 'var(--track)', 'free')}
+      </div>
+      <div class="fig"><b>${gb(r.held)}</b> held · <b>${gb(r.free)}</b> free<br>of ${gb(r.total)}${r.limit ? ` · lends up to ${gb(r.limit)}` : ''}</div></div>`;
+  }).join('');
+}
+
+// ---------- line chart (SVG, one y axis, crosshair + tooltip) ----------
+/**
+ * series: [{name, color, values (null = no sample)}]; t: ms timestamps; fmt: value → text;
+ * ref: {value, label} dashed reference line; yMax: fixed top (else nice max of the data).
+ */
+function lineChart(id, t, series, fmt, opt = {}) {
+  const el = document.getElementById(id);
+  const W = Math.max(280, el.clientWidth || 500), H = opt.height || 220;
+  const m = { l: 52, r: 14, t: 10, b: 24 };
+  const vals = series.flatMap(s => s.values).filter(v => v != null);
+  if (t.length < 2 || !vals.length) { el.innerHTML = `<div class="empty">Collecting… (a point every 10 s)</div>`; return; }
+  const unit = opt.unit || 1; // steps are picked in display units (GB for MB data)
+  let top = opt.yMax || Math.max(...vals, opt.ref ? opt.ref.value : 0) * 1.08;
+  const step = niceStep(top / unit / 4) * unit;
+  if (!opt.yMax) top = Math.ceil(top / step) * step;
+  const x0 = t[0], x1 = t[t.length - 1];
+  const X = v => m.l + (v - x0) / Math.max(1, x1 - x0) * (W - m.l - m.r);
+  const Y = v => m.t + (1 - v / top) * (H - m.t - m.b);
+  let g = '';
+  for (let v = 0; v <= top + 1e-9; v += step) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)" stroke-width="1"/><text x="${m.l - 8}" y="${Y(v) + 4}" text-anchor="end">${esc(fmt(v, true))}</text>`;
+  const ticks = W < 520 ? 2 : 5, tfmt = x1 - x0 < 10 * 60000 ? hhmmss : hhmm;
+  for (let i = 0; i <= ticks; i++) { const tv = x0 + (x1 - x0) * i / ticks; g += `<text x="${X(tv)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === ticks ? 'end' : 'middle'}">${tfmt(tv)}</text>`; }
+  if (opt.ref) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(opt.ref.value)}" y2="${Y(opt.ref.value)}" stroke="var(--dim)" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${W - m.r}" y="${Y(opt.ref.value) - 6}" text-anchor="end">${esc(opt.ref.label)}</text>`;
+  let paths = '';
+  for (const s of series) {
+    let d = '', pen = false;
+    s.values.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? 'L' : 'M') + X(t[i]).toFixed(1) + ' ' + Y(v).toFixed(1); pen = true; });
+    if (opt.area && s.values.length) {
+      const idx = s.values.map((v, i) => v == null ? -1 : i).filter(i => i >= 0);
+      if (idx.length > 1) paths += `<path d="${d} L${X(t[idx[idx.length - 1]])} ${Y(0)} L${X(t[idx[0]])} ${Y(0)} Z" fill="${s.color}" opacity="0.1"/>`;
+    }
+    paths += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(opt.label || '')}">${g}${paths}<g class="hov"></g>
+    <rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" style="cursor:crosshair"/></svg><div class="tip"></div>`;
+  const svg = el.querySelector('svg'), tip = el.querySelector('.tip'), hov = el.querySelector('.hov');
+  const show = i => {
+    if (i == null) { hov.innerHTML = ''; tip.style.display = 'none'; return; }
+    const x = X(t[i]);
+    hov.innerHTML = `<line x1="${x}" x2="${x}" y1="${m.t}" y2="${H - m.b}" stroke="var(--dim)" stroke-width="1"/>` +
+      series.map(s => s.values[i] == null ? '' : `<circle cx="${x}" cy="${Y(s.values[i])}" r="4" fill="${s.color}" stroke="var(--panel)" stroke-width="2"/>`).join('');
+    tip.innerHTML = '';
+    const h = document.createElement('div'); h.className = 'h'; h.textContent = hhmmss(t[i]); tip.appendChild(h);
+    series.forEach(s => {
+      const r = document.createElement('div'); r.className = 'r';
+      const a = document.createElement('span'); const sw = document.createElement('i'); sw.style.background = s.color; a.appendChild(sw);
+      a.appendChild(document.createTextNode(s.name)); r.appendChild(a);
+      const b = document.createElement('b'); b.textContent = s.values[i] == null ? '–' : fmt(s.values[i]); r.appendChild(b);
+      tip.appendChild(r);
+    });
+    tip.style.display = 'block';
+    const px = x / W * el.clientWidth;
+    tip.style.left = Math.min(px + 12, el.clientWidth - tip.offsetWidth - 4) + 'px';
+    tip.style.top = '8px';
+    if (px + 12 + tip.offsetWidth > el.clientWidth) tip.style.left = Math.max(0, px - tip.offsetWidth - 12) + 'px';
+  };
+  const nearest = ev => {
+    const r = svg.getBoundingClientRect();
+    const vx = (ev.clientX - r.left) / r.width * W;
+    let best = 0, bd = Infinity;
+    t.forEach((tv, i) => { const dd = Math.abs(X(tv) - vx); if (dd < bd) { bd = dd; best = i; } });
+    return best;
+  };
+  svg.addEventListener('pointermove', ev => { hover[id] = t[nearest(ev)]; show(nearest(ev)); });
+  svg.addEventListener('pointerleave', () => { hover[id] = null; show(null); });
+  if (hover[id] != null) { const i = t.indexOf(hover[id]); show(i >= 0 ? i : null); }
+}
+
+function niceStep(raw) {
+  if (!(raw > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const f = raw / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+
+function renderRamHistory(st, devs) {
+  const h = st.history;
+  const series = devs.filter(d => h.mem[d.key]).map(d => ({ name: shortest(d.name), color: d.color, values: h.mem[d.key][ramMeasure] }));
+  document.getElementById('ramHistTitle').textContent = ramMeasure === 'avail' ? 'RAM free, last hour' : 'RAM used by PocketCluster, last hour';
+  document.getElementById('ramLegend').innerHTML = series.map(s => `<span><i class="line" style="background:${s.color}"></i>${esc(s.name)}</span>`).join('');
+  const gbFmt = (v, axis) => axis ? +(v / 1024).toFixed(1) + ' GB' : gb(v);
+  lineChart('ramChart', h.t, series, gbFmt, { unit: 1024, label: 'RAM per device over the last hour' });
+  // table view: now / lowest / highest over the window
+  const rows = series.map(s => {
+    const v = s.values.filter(x => x != null);
+    return `<tr><td>${esc(s.name)}</td><td>${gb(v[v.length - 1])}</td><td>${gb(Math.min(...v))}</td><td>${gb(Math.max(...v))}</td></tr>`;
+  }).join('');
+  document.getElementById('ramTable').innerHTML = series.length
+    ? `<table><tr><th>device</th><th>now</th><th>lowest</th><th>highest</th></tr>${rows}</table><div class="sub" style="margin-top:4px">${h.t.length} samples since ${h.t.length ? hhmm(h.t[0]) : '–'}</div>` : '';
+}
+
+// ---------- context ----------
+function renderContext(st) {
+  const c = st.context || {}, n = c.nCtx || st.host.ctx || 0;
+  const cached = c.cached || 0, read = Math.max(0, (c.prompt || 0) - cached), gen = c.generated || 0;
+  const used = Math.min(n, cached + read + gen), free = Math.max(0, n - used);
+  document.getElementById('ctxSub').textContent = n ? `— window ${int(n)} tokens` : '';
+  const bar = document.getElementById('ctxBar');
+  const barW = bar.clientWidth || 500;
+  const part = (v, color, label, cls = '') => {
+    if (v <= 0 || !n) return '';
+    const w = v / n * 100;
+    const full = cls === 'free' ? `${int(v)} free` : int(v);
+    const txt = w / 100 * barW >= full.length * 7.5 + 14 ? full : ''; // a label that won't fit is left to the tooltip
+    return `<div class="${cls}" style="width:${w}%;background:${color}" title="${label}: ${int(v)} tokens (${w.toFixed(1)} %)">${txt}</div>`;
+  };
+  bar.innerHTML = n ? part(cached, 'var(--ctx-cached)', 'prompt, from cache') + part(read, 'var(--ctx-read)', 'prompt, read') +
+    part(gen, 'var(--ctx-gen)', 'generated') + part(free, 'var(--track)', 'free', 'free') : '';
+  bar.setAttribute('aria-label', `context: ${cached} cached, ${read} read, ${gen} generated, ${free} free of ${n}`);
+  document.getElementById('ctxUsed').innerHTML = `<span>used <b>${int(used)}</b> (${n ? Math.round(used / n * 100) : 0} %)${c.processing ? '' : ' · last request, kept in cache'}</span>`;
+  document.getElementById('ctxFree').innerHTML = `<span>free <b>${int(free)}</b></span>`;
+  const h = st.history;
+  lineChart('ctxChart', h.t, [{ name: 'context used', color: COLORS[0], values: h.ctxUsed }], (v, axis) => axis ? (v >= 1000 ? (v / 1000) + 'K' : String(v)) : int(v) + ' tokens',
+    { yMax: n || undefined, ref: n ? { value: n, label: `window ${int(n)}` } : null, area: true, height: 170, label: 'Context used over the last hour' });
+}
+
+// ---------- rack, detail, log ----------
 function badges(d, st) {
   const out = [];
   const p = d.phone, s = p && p.status;
@@ -163,36 +439,24 @@ function badges(d, st) {
 }
 
 function card(d, st) {
-  const p = d.phone, s = p && p.status;
-  const sh = d.share;
+  const p = d.phone, s = p && p.status, sh = d.share;
   const load = p ? avgLoad(p.cores) : null;
   const cores = p && p.cores && p.cores.length
     ? '<div class="cores">' + p.cores.map(c => `<span class="${c.capped ? 'cap' : ''}" title="${c.curMhz} MHz"><i style="height:${Math.max(0, c.load)}%"></i></span>`).join('') + '</div>'
     : '<div class="cores"></div>';
   let rows = '';
-  if (sh) rows += `<div class="row"><span>${esc(layerText(sh))}</span><b>${gb(sh.loadMb)}</b></div><div class="bar"><i style="width:${Math.min(100, sh.loadMb / Math.max(1, sh.usableMb) * 100)}%;background:${d.color}"></i></div>`;
-  if (d.host) {
-    rows += `<div class="row"><span>llama-server RSS</span><b>${gb(st.host.serverRssMb)}</b></div>`;
-    rows += `<div class="row"><span>RAM available</span><b>${gb(st.host.memAvailMb)}</b></div>`;
-  }
+  if (sh) rows += `<div class="row"><span>${esc(layerText(sh))}</span><b>${gb(sh.loadMb)}</b></div>`;
+  if (d.host) rows += `<div class="row"><span>RAM free</span><b>${gb(st.host.memAvailMb)}</b></div>`;
   if (s) {
     rows += `<div class="row"><span>battery</span><b>${s.batteryPct ?? '–'}%${s.charging ? ' ⚡' : ''}</b></div>`;
     rows += `<div class="row"><span>temperature</span><b>${num(s.tempC)} °C</b></div>`;
     rows += `<div class="row"><span>USB RTT</span><b>${p.rttMs >= 0 ? p.rttMs + ' ms' : '–'}</b></div>`;
-  } else if (p) {
-    rows += `<div class="row"><span>last seen</span><b>${ago(p.seenAgoMs)} ago</b></div>`;
-  }
+  } else if (p) rows += `<div class="row"><span>last seen</span><b>${ago(p.seenAgoMs)} ago</b></div>`;
   const role = d.host ? 'coordinator' : (s ? (s.activity || s.role || 'worker') : 'no answer');
   const big = d.host ? `<div class="big">${layersOf(sh)}<small> layers</small></div>` : `<div class="big">${load == null ? '–' : load}<small>% CPU</small></div>`;
   return `<div class="dev ${d.host ? 'host' : ''} ${p && !s ? 'off' : ''} ${selected === d.key ? 'sel' : ''}" data-key="${esc(d.key)}" style="border-top:3px solid ${d.color}">
-    <div class="notch"></div>
-    <div class="name">${esc(d.name)}</div>
-    <div class="role">${esc(role)}</div>
-    ${big}
-    <div class="badges">${badges(d, st)}</div>
-    ${d.host ? '' : cores}
-    ${rows}
-  </div>`;
+    <div class="notch"></div><div class="name">${esc(d.name)}</div><div class="role">${esc(role)}</div>
+    ${big}<div class="badges">${badges(d, st)}</div>${d.host ? '' : cores}${rows}</div>`;
 }
 
 function detail(d, st) {
@@ -206,17 +470,17 @@ function detail(d, st) {
     add('Split', esc(st.host.split));
     add('Layers here', sh ? esc(layerText(sh)) + ` (${gb(sh.loadMb)} of ${gb(sh.usableMb)})` : 'none (phones only)');
     if (st.host.hostOutputMb > 0) add('output.weight', gb(st.host.hostOutputMb));
-    add('llama-server RSS', gb(st.host.serverRssMb) + ' <span class="sub">(mmapped engram pages count here)</span>');
-    add('RAM available', gb(st.host.memAvailMb));
+    add('llama-server resident', gb(st.host.serverRssMb) + ' <span class="sub">(mmapped lookup-table pages count here)</span>');
+    add('RAM free / total', `${gb(st.host.memAvailMb)} / ${gb(st.host.memTotalMb)}`);
     add('State', esc(st.host.state) + (st.host.note ? ' — ' + esc(st.host.note) : ''));
     add('Since', new Date(st.host.since).toLocaleString());
     add('Host / llama.cpp', `v${esc(st.host.version)} / ${esc(st.host.llamaTag)}`);
-    return `<h3>${esc(d.name)}</h3><table>${rows.join('')}</table>`;
+    return `<h3>${esc(d.name)}</h3><table class="kv">${rows.join('')}</table>`;
   }
   add('Plan', sh ? esc(layerText(sh)) + (sh.hasOutput ? ' + output' : '') + ` · ${gb(sh.loadMb)} of ${gb(sh.usableMb)} usable` : st.shares.length ? 'not in the plan' : null);
   add('Activity', esc([s.activity, s.activityPhase].filter(Boolean).join(' · ')) + (s.activityDetail ? ` <span class="sub">${esc(s.activityDetail)}</span>` : ''));
   if (s.heldMb != null) add('RAM held by worker', gb(s.heldMb));
-  if (s.availMb != null) add('RAM available / total', `${gb(s.availMb)} / ${gb(s.totalMb)}`);
+  if (s.availMb != null) add('RAM free / total', `${gb(s.availMb)} / ${gb(s.totalMb)}`);
   if (s.limitMb) add('Lending limit', gb(s.limitMb));
   add('Battery', s.batteryPct != null ? `${s.batteryPct}%${s.charging ? ' · charging' : ''}` : null);
   add('Temperature', s.tempC != null ? num(s.tempC) + ' °C' + (s.thermal ? ` · thermal status ${s.thermal}` + (s.tempC < 38 ? ' <span class="sub">(not heat: a non-temperature sensor, e.g. battery voltage)</span>' : '') : '') : null);
@@ -232,44 +496,43 @@ function detail(d, st) {
     }).join('');
     if (p.cores.some(c => c.capped)) cores += '<div class="sub" style="margin-top:8px">Amber cores are held below their top clock by the phone (thermal / power profile).</div>';
   }
-  return `<h3>${esc(d.name)}</h3><table>${rows.join('')}</table>${cores}`;
+  return `<h3>${esc(d.name)}</h3><table class="kv">${rows.join('')}</table>${cores}`;
 }
 
 function render(st) {
   last = st;
   const h = st.host, sp = st.speed, devs = devices(st);
-  const stateEl = document.getElementById('state');
-  const cls = h.state === 'ready' || h.state === 'serving' ? 'ok' : h.state === 'loading' || h.state === 'waiting' ? 'warn' : 'bad';
-  stateEl.className = 'pill ' + cls;
-  stateEl.lastElementChild.textContent = h.state || 'unknown';
   document.getElementById('model').textContent = h.model ? `${h.model} · ctx ${h.ctx} · ${h.kv}` : (h.note || '');
   document.getElementById('ver').textContent = `host v${h.version} · llama.cpp ${h.llamaTag}`;
+  renderNow(st);
 
   const phones = st.phones, online = phones.filter(p => p.status).length;
   const held = st.shares.reduce((a, s) => a + s.loadMb, 0);
   const temps = phones.map(p => p.status && p.status.tempC).filter(t => t != null);
   const hottest = temps.length ? Math.max(...temps) : null;
-  const capped = phones.filter(p => p.cores && p.cores.some(c => c.capped)).map(p => p.name);
-  const rtts = phones.map(p => p.rttMs).filter(x => x >= 0);
+  const capped = phones.filter(p => p.cores && p.cores.some(c => c.capped)).map(p => short(p.name));
   const genNow = sp.processing && sp.liveTps != null;
   const k = [
-    ['Generating', genNow ? num(sp.liveTps, 2) + '<small> tok/s</small>' : sp.last.genTps ? num(sp.last.genTps, 2) + '<small> tok/s</small>' : '–',
+    ['Generation', genNow ? num(sp.liveTps, 2) + '<small> tok/s</small>' : sp.last.genTps ? num(sp.last.genTps, 2) + '<small> tok/s</small>' : '–',
       genNow ? `live · ${sp.decoded} tokens so far` : sp.last.at ? `last reply · ${sp.last.genN} tokens · ${ago(st.now - sp.last.at)} ago` : 'no reply yet'],
-    ['Prompt', sp.last.promptTps ? num(sp.last.promptTps, 1) + '<small> tok/s</small>' : '–', sp.last.at ? `last reply · ${sp.last.promptN} new tokens` : ''],
+    ['Prompt reading', sp.last.promptTps ? num(sp.last.promptTps, 1) + '<small> tok/s</small>' : '–', sp.last.at ? `last reply · ${sp.last.promptN} new tokens` : ''],
     ['Phones online', `${online}<small> / ${phones.length}</small>`, st.shares.length ? `${st.shares.filter(s => !s.isLocal).length} in the plan` : ''],
     ['Model in RAM', held ? gb(held) : '–', h.nLayers ? `${h.nLayers} layers + output` : ''],
     ['Hottest phone', hottest == null ? '–' : num(hottest) + '<small> °C</small>', capped.length ? 'clock cap: ' + capped.join(', ') : 'no clock caps'],
-    ['USB round trip', rtts.length ? Math.max(...rtts) + '<small> ms max</small>' : '–', rtts.length ? 'min ' + Math.min(...rtts) + ' ms' : ''],
   ];
   document.getElementById('kpis').innerHTML = k.map(([a, b, c]) => `<div class="kpi"><div class="k">${a}</div><div class="v">${b}</div><div class="s">${esc(c)}</div></div>`).join('');
 
+  renderRamNow(st, devs);
+  renderRamHistory(st, devs);
+  renderContext(st);
+
   const total = st.shares.reduce((a, s) => a + layersOf(s), 0);
-  document.getElementById('path').innerHTML = devs.filter(d => d.share && layersOf(d.share) > 0 || d.host)
-    .map(d => {
-      const n = layersOf(d.share);
-      const w = total ? Math.max(n, total * 0.06) : 1;
-      return `<div style="flex:${w} 1 0;background:${d.color}22;color:${d.color}" title="${esc(d.name)}: ${esc(layerText(d.share))}">${esc(d.name)} · ${d.host && !n ? 'input' : n}</div>`;
-    }).join('');
+  document.getElementById('path').innerHTML = devs.filter(d => (d.share && layersOf(d.share) > 0) || d.host).map(d => {
+    const n = layersOf(d.share);
+    const w = total ? Math.max(n, total * 0.12) : 1;
+    const label = `${shortest(d.name)} · ${d.host && !n ? 'input' : n}`;
+    return `<div style="flex:${w} 1 0;box-shadow:inset 0 -3px 0 ${d.color}" title="${esc(d.name)}: ${esc(layerText(d.share))}"><span>${esc(label)}</span></div>`;
+  }).join('');
   document.getElementById('pathnote').textContent = total
     ? `${total} layers. The host embeds the token${h.hostOutputMb > 0 ? ' and computes the output layer' : ''}; a phone waits while the others work, so the slowest one sets the pace.`
     : 'No plan yet.';
@@ -289,6 +552,12 @@ document.getElementById('rack').addEventListener('click', e => {
   selected = el.dataset.key;
   if (last) render(last);
 });
+document.querySelectorAll('.seg-ctl button').forEach(b => b.addEventListener('click', () => {
+  ramMeasure = b.dataset.m;
+  document.querySelectorAll('.seg-ctl button').forEach(x => x.classList.toggle('on', x === b));
+  if (last) render(last);
+}));
+window.addEventListener('resize', () => { if (last) render(last); });
 
 async function tick() {
   try {
