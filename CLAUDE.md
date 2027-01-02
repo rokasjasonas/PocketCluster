@@ -183,8 +183,9 @@ phones are workers — see `host/README.md`.
   trip per layer (≈1 graph step per phone per token), but each attention layer covers the whole cache.
   Plain FA stays on. Enabling K/V rows would only save attention compute past ~2K cells, and it needs
   an RPC patch on BOTH sides (host = official x64 build), so it is not done. Never `-nkvo`: KV and
-  attention on the host would add those round trips. Run Qwen4 with ctx 16384, kv f16,
-  `extraArgs=-ub 128` (32K/q8_0 got the S22+ killed at warmup).
+  attention on the host would add those round trips. Run Qwen4 with ctx 32768, kv q8_0,
+  `extraArgs=-ub 128 --cache-ram 1024` (since 2027-01-02; was 16384/f16. The 2026-12-30 32K/q8_0 S22+
+  kill at warmup was before the app caps and `-ub 128`; it loads fine now).
 - The engram is read per token from the mmapped file on the host. Cold on ZFS/HDD that is random disk
   reads: 5.55 / 1.71 tok/s. After one sequential read of the table (`Warm`, `warmLookup=true`, runs
   in the background after READY, 101–109 s cold / 12 s from the ARC) it is 9.18 / 2.50 (v0.18.0).
@@ -223,8 +224,13 @@ phones are workers — see `host/README.md`.
   a speed-aware planner would move ~1 layer (into the S22's ~0.5 GB headroom) ≈ <1 %. Worth building only
   for a fast phone with spare RAM. Uncapping the Red Magic's A78s is the real lever.
 - Qwen4 KV at 16K: f16 320 MB, q8_0 170 MB (32K q8_0 340 MB). f16 was chosen on 2026-12-30 because the
-  start with q8_0 failed with "quantized V cache requires flash_attn"; not for RAM. q8_0 at 16K would free
-  ~150 MB (≈ 0.3 layer); its real use would be 32K context at today's RAM. Untested since.
+  start with q8_0 failed with "quantized V cache requires flash_attn". On 2027-01-02 32K q8_0 loaded with
+  no such error (plain FA stays on; only the fused K/V-rows op is off) at the same speed: 8.85 / 2.46.
+- llama-server's prompt cache (`--cache-ram`, default 8192 MiB) saves a ~200–260 MB state after each
+  distinct prompt (~2 s each, pulled from the phones). It is anon RAM in the `cloudcli` container, whose
+  cgroup cap is 16 GiB: after ~30 prompts (one `smart.py --fast`) it pushed the 11.5 GB engram out of the
+  page cache and speed fell to 6.49 / 1.90. speed.py's two identical prompts never show this: check after
+  smart.py. Capped with `--cache-ram 1024` (~4 states, enough for a chat plus OpenCode's side requests).
 - The host reads host.properties ONCE at start: killing llama-server makes hostd restart it with the
   OLD args. Restart hostd itself after a config change.
 - Samsung `protect_battery`: One UI 7 = 0/1; One UI 8 = mode (3 basic default); 1 = hold at 80 %.

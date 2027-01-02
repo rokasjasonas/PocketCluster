@@ -143,3 +143,45 @@ while the prompt is read); max_tokens 8 → "hit max tokens".
 llama-server reads the prompt in two parts; processed moves only between them. So the real ratio is
 only right in part 2, and wrong early ("13 of 294" at 19 s). Next: progress = max(real, estimate).
 `/completion` (native endpoint) has no `finish_reason` (it reports `stop_type`): those rows say "done".
+
+## 05:00–06:45 — 32K context in q8_0, and the prompt cache that ate the engram
+
+**Ask:** "Do q8 32k context." Config only: `ctx=16384 → 32768`, `kv=f16 → q8_0` (backup
+`host.properties.bak-pre-q8-32k`). KV 340 MB vs 320 MB, so the plan didn't move. Loaded in 520 s, no
+phone killed, and no "quantized V cache requires flash_attn": the 2026-12-30 reason for f16 is gone
+(llama-server still logs "Flash Attention over K/V rows not supported, set to disabled", the fused op
+only). speed.py run 2: **8.85 / 2.46**, identical to 16K f16.
+
+**Then smart.py --fast looked slow.** Same answers as the f16 run (35 of 37, 2 flips both to right),
+but the median question took 43.5 s vs 34.8 s, and only 37 questions fit into 30 min (43 before). The last
+ones were crawling (gen 0.78 tok/s). speed.py straight after: **6.49 / 1.90**. So the cluster itself had
+degraded over 30 minutes.
+
+Phones: cool, RAM to spare. The NAS: `/proc/pressure/io` full avg60=12.7, buff/cache 2.3 GB,
+llama-server `RssAnon: 8931464 kB`. Anon, not file. And in llama-server.log:
+
+```
+W srv  alloc:  - making room for prompt cache entry, removing oldest entry (size = 258.717 MiB)
+```
+
+llama-server's prompt cache (`--cache-ram`, default **8192 MiB**) keeps a ~200–260 MB state copy of every
+new prompt. smart.py sends ~30 different prompts, so it hit the 8 GB cap. The `cloudcli` container has a
+16 GiB cgroup limit (`docker stats`: `9.809GiB / 16GiB`), and page cache counts against it, so 8 GB of
+saved states pushed the 11.5 GB engram out of RAM, and every token was random disk reads again (the same
+thing the Warm step fixed in v0.18.0). The requests.jsonl timings also showed ~2 s per request outside
+prompt+gen time: the state being pulled from the phones over USB.
+
+This isn't q8_0's fault. 16K f16 would do the same after ~30 distinct prompts; speed.py sends the same
+prompt twice, so it never showed. **Lesson: speed.py before AND after smart.py.**
+
+**Fix:** `extraArgs=-ub 128 --cache-ram 1024` (~4 states: a chat plus OpenCode's title/summary side
+requests). Budget: 17.2 GB cap − 11.5 engram − 2.3 host layers − ~1.6 processes ≈ 1.8 GB spare.
+
+| | prompt | gen |
+|---|---|---|
+| 32K q8_0 + cache-ram 1024, run 2 | 9.10 | 2.51 |
+| same, after smart.py --fast | 9.12 | 2.50 |
+
+smart.py --fast now got through 51 questions in 29.0 min (MMLU-Pro 12/28 P 0.39, GSM8K 7/20, HumanEval 3/3).
+On 50 shared questions it agreed with the f16/16K run on 48; both flips went wrong → right.
+Median 28.9 s/question (f16/16K: 30.3). anon stayed ~2.3 GB. OpenCode's `limit.context` → 32768.

@@ -3,6 +3,38 @@
 Newest first. Speed = `speed.py` warm run (≈700-token prompt, 128 tokens at temp 0). Smart =
 `smart.py` score with its 95 % interval (see README: ±12 points at 58 questions).
 
+## 2027-01-02 — Qwen4 at 32K context, q8_0 KV, `--cache-ram 1024` (v0.21.0, config only)
+
+`ctx=32768`, `kv=q8_0` (was 16384 / f16). KV 340 MB vs 320 MB, so the same plan: NAS 0-2 + output,
+Red Magic 3-25, Pixel 26-31, S22+ 32-36, S22 37-40. Loaded in 520 s; no phone killed, no "quantized V
+cache requires flash_attn" (that 2026-12-30 failure is gone). `/slots` n_ctx 32768.
+
+| speed.py | prompt tok/s | gen tok/s |
+|---|---|---|
+| v0.21.0, 16K f16 (run 2) | 8.85 | 2.45 |
+| 32K q8_0 (run 2) | 8.85 | 2.46 |
+| 32K q8_0, right after `smart.py --fast` | **6.49** | **1.90** |
+| 32K q8_0 + `--cache-ram 1024` (run 2) | 9.10 | 2.51 |
+| 32K q8_0 + `--cache-ram 1024`, right after `smart.py --fast` | 9.12 | 2.50 |
+
+The drop after smart.py was llama-server's prompt cache (default 8192 MiB): it saves a ~200–260 MB state
+after each new prompt (~2 s each) as anon RAM inside the 16 GiB `cloudcli` container. After ~30 questions
+it had 8 GB, the 11.5 GB engram fell out of the page cache, and the host read it from disk again (IO
+pressure "full" 12 %). Not caused by q8_0 or 32K; it would hit 16K f16 the same way after ~30 distinct
+prompts. speed.py's two identical prompts never trigger it. Capped at 1024 MiB: anon stayed at ~2.3 GB.
+
+`smart.py --fast`:
+
+| run | questions in 30 min | MMLU-Pro | P(right) | GSM8K | HumanEval | median s/question* |
+|---|---|---|---|---|---|---|
+| v0.18.1, 16K f16 | 43 (31.3 min) | 10/28 | 0.36 | 7/20 | 2/2 | 30.3 |
+| 32K q8_0, cache 8 GB | 37 (31.0 min) | 12/28 | 0.39 | 4/9 | — | — |
+| 32K q8_0, `--cache-ram 1024` | 51 (29.0 min) | 12/28 | 0.39 | 7/20 | 3/3 | 28.9 |
+
+\* on the 50 questions both the first and last row asked. Answers: 48 of 50 same as f16/16K, the 2 flips
+went wrong → right (MMLU-Pro 5592, 9778); the uncapped and capped 32K runs agree on all 37 shared.
+No quality cost from q8_0 KV at these lengths.
+
 ## 2027-01-02 — Qwen4 with the dashboard polling (v0.19.0)
 
 Same model, phones and settings as v0.18.1 (`-t 4`). The dashboard does a `/status` GET per phone
