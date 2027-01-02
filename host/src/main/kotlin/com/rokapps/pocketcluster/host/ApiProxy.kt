@@ -108,6 +108,7 @@ class ApiProxy(
     private val slim: Boolean = true,
     private val gate: () -> String? = { null },
     private val maxWaitS: Int = 900,
+    private val requests: RequestLog? = null,
 ) {
     private var server: HttpServer? = null
 
@@ -123,11 +124,24 @@ class ApiProxy(
     fun stop() { server?.stop(0); server = null }
 
     private fun handle(ex: HttpExchange) {
+        val t0 = System.currentTimeMillis()
         var body = ex.requestBody.readBytes()
         val path = ex.requestURI.rawPath
-        if (ex.requestMethod == "POST" && GENERATES.any { path.endsWith(it) }) {
+        val generates = ex.requestMethod == "POST" && GENERATES.any { path.endsWith(it) }
+        val stream = generates && runCatching { JSONObject(String(body, Charsets.UTF_8)).optBoolean("stream") }.getOrDefault(false)
+        var kind = when { path.endsWith("/chat/completions") -> "chat"; path.endsWith("/messages") -> "messages"; else -> "completion" }
+        val client = RequestRecord.clientOf(ex.requestHeaders.getFirst("User-Agent"))
+        var waitedMs = 0L
+        fun record(status: Int, outcome: String, tail: String = "", chunks: Int = 0) {
+            if (!generates) return
+            requests?.add(RequestRecord(t0, System.currentTimeMillis(), path, kind, client, stream, waitedMs, status, outcome,
+                Timings.finishReason(tail), Timings.parse(tail), chunks))
+        }
+        if (generates) {
             val why = waitForGate()
+            waitedMs = System.currentTimeMillis() - t0
             if (why != null) {
+                record(503, "refused")
                 reply(ex, 503, JSONObject().put("error", JSONObject().put("code", 503).put("type", "unavailable_error")
                     .put("message", "phones need a break: $why (waited ${maxWaitS}s)")).toString())
                 return
@@ -137,6 +151,7 @@ class ApiProxy(
             runCatching { Slim.rewrite(JSONObject(String(body, Charsets.UTF_8)), prompt) }.getOrNull()?.let { r ->
                 body = r.body.toString().toByteArray(Charsets.UTF_8)
                 log("slim: agent request — dropped ${r.droppedTools} tool(s) and a ${r.systemCharsBefore}-char system prompt (now ${r.systemCharsAfter})")
+                kind = "agent"
             }
         }
         val c = URL("http://127.0.0.1:$upstreamPort${ex.requestURI.rawPath}${ex.requestURI.rawQuery?.let { "?$it" } ?: ""}")
@@ -153,6 +168,7 @@ class ApiProxy(
                 c.outputStream.use { it.write(body) }
             }
             val code = try { c.responseCode } catch (e: IOException) {
+                record(503, "error")
                 reply(ex, 503, """{"error":{"code":503,"message":"llama-server is not up yet (${e.message})","type":"unavailable_error"}}""")
                 return
             }
@@ -160,22 +176,33 @@ class ApiProxy(
             val input = (if (code >= 400) c.errorStream else c.inputStream)
             val noBody = ex.requestMethod == "HEAD" || code == 204 || code == 304 || input == null
             ex.sendResponseHeaders(code, if (noBody) -1 else 0)
-            if (!noBody) input!!.use { inp ->
-                ex.responseBody.use { out ->
-                    val buf = ByteArray(16 * 1024)
-                    val tail = StringBuilder() // the end of the reply, where llama-server puts its timings
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n); out.flush() // SSE: every chunk goes out now
-                        if (code == 200) {
-                            tail.append(String(buf, 0, n, Charsets.UTF_8))
+            if (noBody) { record(code, if (code < 400) "done" else "error"); return }
+            val tail = StringBuilder() // the end of the reply, where llama-server puts its timings
+            var chunks = 0
+            var writing = false
+            try {
+                input!!.use { inp ->
+                    ex.responseBody.use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n < 0) break
+                            val text = String(buf, 0, n, Charsets.UTF_8)
+                            chunks += SSE_DATA.findAll(text).count()
+                            tail.append(text)
                             if (tail.length > TAIL_CHARS) tail.delete(0, tail.length - TAIL_CHARS)
+                            writing = true
+                            out.write(buf, 0, n); out.flush() // SSE: every chunk goes out now
+                            writing = false
                         }
                     }
-                    if (tail.isNotEmpty()) Stats.scan(tail.toString())
                 }
+            } catch (e: IOException) {
+                record(code, if (writing) "client left" else "error", tail.toString(), chunks)
+                throw e
             }
+            if (code == 200) Stats.scan(tail.toString())
+            record(code, if (code < 400) "done" else "error", tail.toString(), chunks)
         } finally {
             c.disconnect() // the client left (write failed) or we are done: either way free the slot
             ex.close()
@@ -205,6 +232,8 @@ class ApiProxy(
     companion object {
         /** Enough for the last SSE chunk with `timings` (≈600 chars) plus `[DONE]`. */
         private const val TAIL_CHARS = 4096
+        /** One SSE event ≈ one token while streaming. */
+        private val SSE_DATA = Regex("""(?m)^data: \{""")
         /** Endpoints that make the phones work (generation); the rest (/health, /slots, /models) never wait. */
         private val GENERATES = listOf("/chat/completions", "/completions", "/completion", "/infill", "/embeddings", "/responses", "/messages")
 

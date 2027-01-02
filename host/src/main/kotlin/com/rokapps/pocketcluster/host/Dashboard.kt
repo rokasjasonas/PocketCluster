@@ -70,15 +70,11 @@ object Stats {
     @Volatile var at = 0L; private set
     @Volatile var requests = 0; private set
 
-    private val timings = Regex(""""timings"\s*:\s*(\{[^{}]*\})""")
-
-    /** Looks for the last `"timings":{…}` in the tail of a reply; true when it found one. */
+    /** Reads the last `"timings":{…}` in the tail of a reply; true when it found one. */
     fun scan(tail: String, now: Long = System.currentTimeMillis()): Boolean {
-        val m = timings.findAll(tail).lastOrNull() ?: return false
-        val t = runCatching { JSONObject(m.groupValues[1]) }.getOrNull() ?: return false
-        promptTps = t.optDouble("prompt_per_second", 0.0).takeIf { it.isFinite() } ?: 0.0
-        genTps = t.optDouble("predicted_per_second", 0.0).takeIf { it.isFinite() } ?: 0.0
-        promptN = t.optInt("prompt_n"); genN = t.optInt("predicted_n")
+        val t = Timings.parse(tail) ?: return false
+        promptTps = t.promptTps; genTps = t.genTps
+        promptN = t.promptN; genN = t.genN
         at = now; requests++
         return true
     }
@@ -101,7 +97,10 @@ data class Activity(val code: String, val label: String, val detail: String, val
          * share of the lookup table read into the file cache (null = not warming), [held] = why the guard
          * holds new requests.
          */
-        fun of(state: String, note: String, elapsedS: Long, slot: Slot?, weights: Double?, warm: Double?, held: String?): Activity {
+        fun of(
+            state: String, note: String, elapsedS: Long, slot: Slot?, weights: Double?, warm: Double?, held: String?,
+            readingS: Long = 0, promptTps: Double = 0.0,
+        ): Activity {
             fun mins(s: Long) = if (s < 90) "${s}s" else "${s / 60} min"
             return when (state) {
                 "stopped" -> Activity("stopped", "Stopped", note, null)
@@ -109,12 +108,25 @@ data class Activity(val code: String, val label: String, val detail: String, val
                 "failed" -> Activity("failed", "Failed", note, null)
                 "preparing" -> Activity("preparing", "Preparing phones", note, null)
                 "loading" ->
-                    if (weights != null && weights < 0.995) Activity("loading", "Loading model", "sending weights to the phones · ${mins(elapsedS)}", weights)
+                    if (weights == null || weights <= 0.0) Activity("loading", "Loading model", "reading the model file; the phones get their layers next · ${mins(elapsedS)}", null)
+                    else if (weights < 0.995) Activity("loading", "Loading model", "sending weights to the phones · ${mins(elapsedS)}", weights)
                     else Activity("loading", "Loading model", "weights sent, warming up · ${mins(elapsedS)}", null)
                 "ready" -> when {
                     slot?.processing == true && slot.nDecoded == 0 -> {
+                        // llama-server's processed count stays 0 until the prompt is read (seen 2027-01-02),
+                        // so estimate from the last measured prompt speed
+                        val fresh = slot.nPrompt - slot.nCache
                         val done = slot.nCache + slot.nProcessed
-                        Activity("reading", "Reading prompt", "$done of ${slot.nPrompt} tokens", if (slot.nPrompt > 0) done.toDouble() / slot.nPrompt else null)
+                        when {
+                            slot.nProcessed > 0 && slot.nPrompt > 0 ->
+                                Activity("reading", "Reading prompt", "$done of ${slot.nPrompt} tokens · ${mins(readingS)}", done.toDouble() / slot.nPrompt)
+                            promptTps > 0 && fresh > 0 -> {
+                                val p = (readingS * promptTps / fresh).coerceAtMost(0.99)
+                                val left = ((fresh - readingS * promptTps) / promptTps).toLong().coerceAtLeast(0)
+                                Activity("reading", "Reading prompt", "$fresh new tokens · ${mins(readingS)} so far · about ${mins(left)} left at ${"%.1f".format(promptTps)} tok/s (estimate)", p)
+                            }
+                            else -> Activity("reading", "Reading prompt", "$fresh new tokens · ${mins(readingS)} so far", null)
+                        }
                     }
                     slot?.processing == true -> Activity("generating", "Generating", "${slot.nDecoded} tokens so far", null)
                     held != null -> Activity("held", "Holding requests", held, null)
@@ -173,6 +185,9 @@ class Dashboard(
     private val history = ArrayDeque<Point>()
     @Volatile private var live: Double? = null
     @Volatile private var slot: Activity.Slot? = null
+    /** When the slot started its current request (0 = idle). */
+    @Volatile private var busySince = 0L
+    private val requestLog = RequestLog()
     private var server: HttpServer? = null
 
     fun start() {
@@ -237,6 +252,7 @@ class Dashboard(
                 }
                 slot = sl
                 val processing = sl?.processing == true
+                busySince = if (!processing) 0L else if (busySince == 0L) System.currentTimeMillis() else busySince
                 val n = sl?.nDecoded ?: 0
                 val t = System.currentTimeMillis()
                 live = if (processing && lastDecoded in 0 until n && lastSlot > 0) (n - lastDecoded) * 1000.0 / (t - lastSlot) else if (processing && n > 0) live else null
@@ -305,7 +321,9 @@ class Dashboard(
         val sl = slot
         val warm = WarmProgress.takeIf { it.running && it.total > 0 }?.let { it.done.toDouble() / it.total }
         val act = Activity.of(state, st.optString("note"), if (since > 0) (now - since) / 1000 else 0, sl,
-            if (state == "loading") Activity.weights(weightParts) else null, warm, held())
+            if (state == "loading") Activity.weights(weightParts) else null, warm, held(),
+            readingS = if (busySince > 0) (now - busySince) / 1000 else 0,
+            promptTps = requestLog.recent(20).mapNotNull { it.timings }.firstOrNull { it.promptN >= 64 }?.promptTps ?: Stats.promptTps)
         val log = runCatching { logFile.readLines().takeLast(14) }.getOrDefault(emptyList())
         val hist = synchronized(history) { history.toList() }
         val keys = LinkedHashSet<String>().apply { hist.forEach { addAll(it.mem.keys) } }
@@ -331,6 +349,8 @@ class Dashboard(
                 .put("processed", it.nProcessed).put("generated", it.nDecoded).put("processing", it.processing) } ?: JSONObject().put("nCtx", st.optInt("ctx")).put("used", 0))
             .put("speed", JSONObject().put("processing", sl?.processing == true).put("liveTps", live ?: JSONObject.NULL).put("decoded", sl?.nDecoded ?: 0).put("last", Stats.json()))
             .put("history", histJson)
+            .put("requests", JSONArray(requestLog.recent(REQUESTS_SHOWN).map { it.json() }))
+            .put("busySince", busySince)
             .put("log", JSONArray(log))
     }
 
@@ -352,6 +372,8 @@ class Dashboard(
         /** History: one point every 10 s, the last hour. */
         const val HISTORY_MS = 10_000L
         const val HISTORY_POINTS = 360
+        /** Finished requests the page gets (newest first). */
+        const val REQUESTS_SHOWN = 100
         /** The /status fields the page uses (never the whole object: a phone may grow private fields). */
         val STATUS_KEYS = listOf(
             "role", "availMb", "totalMb", "limitMb", "batteryPct", "charging", "tempC", "thermal", "cpuCores",

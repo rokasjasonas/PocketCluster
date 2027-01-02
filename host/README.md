@@ -53,7 +53,10 @@ dashboardPort=18090
 (preparing phones, loading with the share of weights sent, warming the lookup table, idle, reading a
 prompt with progress, generating with live tok/s, holding requests, failed). Then RAM per device now
 (held by PocketCluster, other apps, free) and over the last hour, and the context window now (prompt
-from cache, prompt read, generated, free) and over the last hour. Below that, every device in token order with its
+from cache, prompt read, generated, free) and over the last hour. At the end, every answered request
+(kept in `~/.local/state/pocketcluster-host/requests.jsonl` across restarts, metadata only): when, which
+client, total time, prompt tokens read and how fast, tokens generated and how fast, cached tokens, guard
+wait, and how it ended (finished, hit max tokens, client left, refused, error). Below that, every device in token order with its
 layers and RAM, per-core CPU load and clock (amber = the phone holds the core under 90 % of its top
 clock: the Red Magic 6S Pro runs its A78s at 1209 of 2419 MHz), temperature, battery, USB round trip
 (one `/status` GET through the adb tunnel), live tok/s from llama-server's `/slots`, the last reply's

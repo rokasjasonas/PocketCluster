@@ -53,7 +53,7 @@ data: {"choices":[{"finish_reason":"stop","delta":{}}],"timings":{"cache_n":0,"p
 data: [DONE]
 """
         assertTrue(Stats.scan(tail, now = 42))
-        assertEquals(9.22, Stats.promptTps, 1e-9)
+        assertEquals(12 * 1000 / 1300.5, Stats.promptTps, 1e-9)
         assertEquals(2.5, Stats.genTps, 1e-9)
         assertEquals(40, Stats.genN)
         assertEquals(42L, Stats.at)

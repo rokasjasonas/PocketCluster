@@ -103,3 +103,32 @@ Warming cache 4 → 92 % (102 s) → Idle. speed.py run 2: 8.93 / 2.47 (v0.19.0:
 
 **Gotcha (screenshot scrubbing):** replacing every serial with the same word made the history keys
 collide, so only one phone's line survived in the blog screenshot. Scrub to distinct placeholders.
+
+## Later still: request history, and two questions (v0.21.0)
+
+Asked: (1) do we give more work to faster devices? (2) did we need f16 KV? (3) keep every answered
+prompt on the page: time taken, tokens read, written, …
+
+**(1) No, and here it wouldn't help.** The planner balances RAM (every device about equally full of what
+it lends). In a layer pipeline a token's time is the *sum* of layers × ms/layer, so the speed-optimal
+rule is "fill the fastest devices to their limit first". From the 2026-12-31 trace: Red Magic 8.4
+ms/layer, S22+ 7.6, Pixel 6.5. The Pixel and S22+ are already at their caps; only the S22 has ~0.5 GB
+(about one layer) spare. Moving that one layer off the Red Magic saves ~2 ms of ~400. The Red Magic gets
+23 layers because it's the only phone with RAM left, and it's only ~25 % slower per layer than the
+Pixel. The lever is still its clock cap.
+
+**(2) No, f16 wasn't needed for RAM.** Dry-run plans (`plan --assume`): KV at 16K is 320 MB in f16,
+170 MB in q8_0; 32K q8_0 = 340 MB. f16 was picked on 2026-12-30 because the q8_0 start failed with
+"quantized V cache requires flash_attn". q8_0 would free ~150 MB (a third of a layer), or double the
+context for the same RAM. Not tested since; offered.
+
+**(3) Request history.** `ApiProxy` now appends one JSON line per generation request to
+`requests.jsonl` (metadata only, never text: the page is on the LAN): start/end, client (first token of
+the User-Agent), kind (agent = slim rewrote it), guard wait, status, llama-server's `timings`
+(prompt_n, cache_n, prompt_ms, predicted_n, predicted_ms) and `finish_reason` from the reply tail.
+"Client left" is told apart from an upstream error by whether the *write* to the client threw.
+Streamed `data: {` events are counted, so a cancelled reply still shows ≈ tokens.
+
+Also fixed the two known limits: "Reading prompt" progress is now an estimate from the last request's
+prompt speed (labelled as one), and loading says "reading the model file" until a phone receives
+anything.

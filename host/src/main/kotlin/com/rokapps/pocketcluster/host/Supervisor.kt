@@ -179,6 +179,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         if (cfg.proxied) ApiProxy(
             cfg.listen, cfg.port, cfg.serverPort, ApiProxy.promptText(cfg), ::log,
             slim = cfg.prompt == PromptMode.SLIM, gate = { if (cfg.guard) guard.holding else null }, maxWaitS = cfg.guardWaitS,
+            requests = RequestLog().also { it.trim() },
         ).start()
         if (cfg.dashboard) runCatching { Dashboard(cfg, adb, stateFile, File(stateDir, "supervisor.log"), ::apiKey) { if (cfg.guard) guard.holding else null }.start() }
             .onFailure { log("dashboard did not start: ${it.message}") }

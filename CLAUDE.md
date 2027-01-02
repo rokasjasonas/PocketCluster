@@ -209,8 +209,22 @@ phones are workers — see `host/README.md`.
   `WarmProgress` + guard), RAM now (per device: held by PocketCluster / other / free; host = llama-server
   RSS, which counts touched engram pages) and a 1-hour history (10 s points, in memory: restarts with
   the host), context bar + history from `/slots` (used = n_prompt_tokens + n_decoded; stays after a
-  request = what the KV cache holds). In the NAS container, LAN access needs
+  request = what the KV cache holds). v0.21.0: request history (`Requests.kt`, `RequestsTest`): ApiProxy
+  appends one metadata line per generation request to `requests.jsonl` in the state dir (timings,
+  finish reason, client from User-Agent, guard wait, "client left" = write to the client failed; never
+  prompt/reply text), trimmed to 2000 lines at start; the page lists the last 100. `/slots`
+  `n_prompt_tokens_processed` stays 0 until the prompt is read, so "Reading prompt" progress is an
+  ESTIMATE from the last request's prompt speed (≥ 64 tokens). In the NAS container, LAN access needs
   `dashboardListen=0.0.0.0` + a published port (container `pc-dash`, socat on `cloudcli_default`).
+- The planner balances by RAM, not speed (every device about equally full of what it lends). In a layer
+  pipeline per-token time = Σ layers × ms/layer, so the speed-optimal rule is "fill the fastest per-layer
+  devices first". Measured 2026-12-31 (Qwen4): Red Magic 8.4 ms/layer (clock-capped), S22+ 7.6, Pixel 6.5.
+  The fast phones are at their RAM caps already, so the Red Magic gets 23 layers because only it has RAM;
+  a speed-aware planner would move ~1 layer (into the S22's ~0.5 GB headroom) ≈ <1 %. Worth building only
+  for a fast phone with spare RAM. Uncapping the Red Magic's A78s is the real lever.
+- Qwen4 KV at 16K: f16 320 MB, q8_0 170 MB (32K q8_0 340 MB). f16 was chosen on 2026-12-30 because the
+  start with q8_0 failed with "quantized V cache requires flash_attn"; not for RAM. q8_0 at 16K would free
+  ~150 MB (≈ 0.3 layer); its real use would be 32K context at today's RAM. Untested since.
 - The host reads host.properties ONCE at start: killing llama-server makes hostd restart it with the
   OLD args. Restart hostd itself after a config change.
 - Samsung `protect_battery`: One UI 7 = 0/1; One UI 8 = mode (3 basic default); 1 = hold at 80 %.
