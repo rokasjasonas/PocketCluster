@@ -141,6 +141,42 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         }
     }
 
+    /** Phones whose clock cap the screen didn't lift: not tried again every 30 s. */
+    private val capStays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Consecutive 30 s checks that found a phone capped with its screen off. */
+    private val capSeen = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * While serving: a phone with clock-capped cores ([CpuProbe.capped]) gets its screen kept on, and
+     * keeps that only if the cap then lifts. The Red Magic 6S Pro caps its three A78s at 1209 of
+     * 2419 MHz whenever the screen is off; with it on (minimum brightness) the whole cluster went from
+     * 8.6 / 3.0 to 15.5 / 3.9 tok/s (prompt / generation), as it holds more than half of the layers.
+     */
+    private fun liftClockCaps(phones: Collection<Phone>) {
+        for (ph in phones) {
+            if (ph.serial in capStays) continue
+            val capped = adb.cappedCpus(ph.serial)?.takeIf { it.isNotEmpty() }
+            // Only a cap with the screen off that persists over two checks (30 s apart) counts: a
+            // Galaxy S22 under load briefly caps one A710 with the screen off or on (thermal), and
+            // the screen can't lift that.
+            if (capped == null || adb.screenOn(ph.serial)) { capSeen.remove(ph.serial); continue }
+            if (capSeen.merge(ph.serial, 1, Int::plus)!! < 2) continue
+            capSeen.remove(ph.serial)
+            adb.keepAppOnScreen(ph.serial); Thread.sleep(5000)
+            val after = adb.cappedCpus(ph.serial).orEmpty()
+            when {
+                after.isNotEmpty() && ph.serial !in keptAwake -> {
+                    adb.shell(ph.serial, "svc power stayon false"); adb.sendHomeAndSleep(ph.serial)
+                    capStays.add(ph.serial)
+                    log("${ph.name}: CPUs $capped are clock-capped and a screen that stays on doesn't lift it — left as it was")
+                }
+                after.isNotEmpty() -> log("${ph.name}: CPUs $after still clock-capped with the screen on")
+                keptAwake.add(ph.serial) -> log("${ph.name}: CPUs $capped were clock-capped with the screen off — keeping the app on screen, minimum brightness, while on USB (lifts the cap)")
+                else -> log("${ph.name}: screen had gone off and CPUs $capped clock-capped — woke it again")
+            }
+        }
+    }
+
     /** Worker restart that keeps it on all cores (see [ensureFastCores]). */
     private fun restartWorkerInForeground(d: Adb.Device) {
         adb.control(d.serial, "worker-stop"); Thread.sleep(1500)
@@ -295,7 +331,7 @@ class Supervisor(private val cfg: Config, private val adb: Adb = Adb(), private 
         var ticks = 0
         while (true) {
             Thread.sleep(3000)
-            if (++ticks % 10 == 1) runCatching { recheckWorkers(planned.values) }
+            if (++ticks % 10 == 1) runCatching { recheckWorkers(planned.values); liftClockCaps(planned.values) }
             if (!p.isAlive) return "llama-server exited (${p.exitValue()})"
             rpcErr.get()?.let { stopServer(); return "phone unreachable: $it" }
             val devs = adb.devices()

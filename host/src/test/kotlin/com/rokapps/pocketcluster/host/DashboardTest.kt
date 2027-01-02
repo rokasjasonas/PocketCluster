@@ -34,6 +34,14 @@ class DashboardTest {
         assertFalse("Samsung's standing 1728 of 1824 MHz is no cap", CpuProbe.Freq(576000, 1728000, 1824000).capped)
     }
 
+    @Test fun `capped lists the clock-capped cores, null when nothing is readable`() {
+        val rm = "freq 0 1804800 0 1804800\nfreq 4 710400 1209600 2419200\nfreq 5 710400 1209600 2419200\nfreq 7 844800 2995200 2995200"
+        assertEquals(listOf(4, 5), CpuProbe.capped(CpuProbe.parse(rm)))
+        val samsung = "freq 0 576000 1728000 1824000\nfreq 4 2515000 2515000 2515000"
+        assertEquals(emptyList<Int>(), CpuProbe.capped(CpuProbe.parse(samsung)))
+        assertNull(CpuProbe.capped(CpuProbe.parse("cpu0 1 2 3 4")))
+    }
+
     @Test fun `loads are busy percent between samples`() {
         val l = CpuProbe.loads(CpuProbe.parse(a), CpuProbe.parse(b))
         assertEquals(50, l[0]!!) // busy +100 of total +200

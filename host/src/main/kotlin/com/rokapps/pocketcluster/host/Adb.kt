@@ -41,6 +41,12 @@ class Adb(private val adb: String = "adb") {
         return allowed to possible
     }
 
+    /** CPUs clock-capped right now ([CpuProbe.capped]); null = frequencies unreadable. */
+    fun cappedCpus(serial: String): List<Int>? = CpuProbe.capped(CpuProbe.parse(shell(serial, CpuProbe.CMD)))
+
+    /** Screen on (PowerManager "Awake"), not dozing or asleep. */
+    fun screenOn(serial: String): Boolean = shell(serial, "dumpsys power").contains("mWakefulness=Awake")
+
     /** Wakes the phone and brings the app to the front (it then runs in the "top-app" cpuset). */
     fun bringAppToFront(serial: String) {
         shell(serial, "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -n $PKG/.MainActivity")
@@ -52,7 +58,8 @@ class Adb(private val adb: String = "adb") {
      * Keeps the app on screen for as long as the phone is on USB: screen never times out (`svc power
      * stayon usb`), brightness at its minimum, no swipe lock in front of the app. For phones that move
      * the worker along with the app's cgroup (Android 16 / One UI 8): there the worker only keeps the
-     * big cores while the app is the top app with the screen on.
+     * big cores while the app is the top app with the screen on. And for phones that clock-cap their
+     * cores with the screen off (Red Magic 6S Pro: A78s at 1.2 of 2.4 GHz).
      */
     fun keepAppOnScreen(serial: String) {
         shell(serial, "svc power stayon usb; settings put system screen_brightness_mode 0; settings put system screen_brightness 1; " +

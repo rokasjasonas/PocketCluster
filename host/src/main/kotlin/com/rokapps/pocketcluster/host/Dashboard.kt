@@ -53,6 +53,10 @@ object CpuProbe {
         return Sample(times, freqs)
     }
 
+    /** CPUs whose clock is [Freq.capped], in order; null when no frequency could be read at all. */
+    fun capped(sample: Sample): List<Int>? =
+        if (sample.freqs.isEmpty()) null else sample.freqs.filterValues { it.capped }.keys.sorted()
+
     /** Busy percent per core between two samples (cores that went offline in between are left out). */
     fun loads(prev: Sample, cur: Sample): Map<Int, Int> = cur.times.mapNotNull { (i, t) ->
         val p = prev.times[i] ?: return@mapNotNull null

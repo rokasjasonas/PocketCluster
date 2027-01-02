@@ -185,3 +185,36 @@ requests). Budget: 17.2 GB cap − 11.5 engram − 2.3 host layers − ~1.6 proc
 smart.py --fast now got through 51 questions in 29.0 min (MMLU-Pro 12/28 P 0.39, GSM8K 7/20, HumanEval 3/3).
 On 50 shared questions it agreed with the f16/16K run on 48; both flips went wrong → right.
 Median 28.9 s/question (f16/16K: 30.3). anon stayed ~2.3 GB. OpenCode's `limit.context` → 32768.
+
+## 19:40–20:30 — "Try to improve speeds. Don't change model quantization"
+
+Starting point: 32K q8_0, `--cache-ram 1024`: **9.10 / 2.51** tok/s. The four new phones aren't connected yet.
+
+**1. MTP speculative decoding.** The load log always had
+`model has unused tensor blk.40.nextn.eh_proj.weight -- ignoring`: Qwen4 ships a multi-token-prediction
+(NextN) block as layer 40, which sits on the S22. This llama.cpp build has `--spec-type draft-mtp`, and
+libllama has `llama_model_qwen4exp::graph_mtp` (found by grepping the .so for "mtp", no `strings` here).
+`extraArgs=... --spec-type draft-mtp` →
+```
+common_speculative_init_result: creating MTP draft context against the target model '...Qwen4-35B-A3B-UD-IQ4_NL-00001-of-00002.gguf'
+slot print_timing: ... draft acceptance = 0.71074 (   86 accepted /   121 generated), mean len =  3.10
+```
+speed.py: **8.62 / 3.02** (gen +20 %). Output is the same: the full model verifies every drafted token.
+Per-request `"speculative.n_max"` is ignored by this build (same draft counts for 1/2/3), so the draft
+length needs a reload. Cost math: 3.1 tokens per step but a step costs ~2.6 single tokens (batch-4 MoE
+verify + 3 sequential draft passes through the S22 and the 398 MB output matrix on the NAS).
+
+**2. The Red Magic's clock cap is the screen.** The 2026-12-31 finding was "Nubia caps the A78s at
+1209 of 2419 MHz, can't lift without root". Opened Qualcomm's `com.qualcomm.qti.performancemode`
+activity (needed `wm dismiss-keyguard` + a swipe; the phone was in AOD) and tapped "TURN ON NOW": the
+A78s read 2419200. Then screen off → 1209600 again. Screen on → 2419200. So it's the screen state.
+(Performance Mode was tapped too; not verified whether it is needed. The button still says "TURN ON NOW".)
+Samsungs and the Pixel don't cap with the screen off (S22 dozing: 2515000/2515000 on the A710s).
+
+`svc power stayon usb`, brightness 1, keyguard dismissed (what the host already does for the Android 16
+S22+) → speed.py **15.47 / 3.94**. Prompt +80 %, gen +30 % on top of MTP. It holds 23 of 41 layers.
+
+**Host change:** `liftClockCaps()` runs with the 30 s worker recheck: phones with a core whose
+`scaling_max_freq` < 90 % of `cpuinfo_max_freq` (the dashboard's existing `Freq.capped`) get
+`keepAppOnScreen`; if the cap lifts, they stay kept awake, otherwise the screen setting is undone and
+the phone isn't tried again. `CpuProbe.capped()` + test (49 host tests).
