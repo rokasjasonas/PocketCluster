@@ -90,3 +90,16 @@ current status (idle, loading, generating, …).
   width and left to the tooltip when they don't fit.
 
 ![charts](assets/2027-01-02-dashboard-charts.png)
+
+Deployed and watched live (03:46 → 03:59): Preparing phones 2 min → Loading 0 % for ~4 min (llama-server
+reads the 31 GB file before sending anything), then 23 → 48 → 72 % → "weights sent, warming up" →
+Warming cache 4 → 92 % (102 s) → Idle. speed.py run 2: 8.93 / 2.47 (v0.19.0: 9.10 / 2.45).
+
+**Known limits, for the next release:**
+- "Reading prompt" stays at 0 %: `/slots` `n_prompt_tokens_processed` was 0 throughout a 576-token
+  prompt. Needs another progress source (e.g. `return_progress` on the proxied request), or elapsed time
+  instead of a bar.
+- Loading's first ~4 min read 0 %: say "reading the model file" while no phone has received anything.
+
+**Gotcha (screenshot scrubbing):** replacing every serial with the same word made the history keys
+collide, so only one phone's line survived in the blog screenshot. Scrub to distinct placeholders.
