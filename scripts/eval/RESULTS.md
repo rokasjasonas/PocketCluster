@@ -3,6 +3,22 @@
 Newest first. Speed = `speed.py` warm run (≈700-token prompt, 128 tokens at temp 0). Smart =
 `smart.py` score with its 95 % interval (see README: ±12 points at 58 questions).
 
+## 2027-01-02 — Qwen4 faster, same quant: MTP drafting + the Red Magic's screen-off clock cap (v0.22.0)
+
+32K q8_0, `--cache-ram 1024`, same split. speed.py, run 2:
+
+| | prompt tok/s | gen tok/s |
+|---|---|---|
+| before (32K q8_0, cache cap) | 9.10 | 2.51 |
+| + `--spec-type draft-mtp` (draft 3), Red Magic capped | 8.62 | 3.02 |
+| + Red Magic screen kept on (A78s 1209 → 2419 MHz), draft 3 | 15.47 | **3.94** |
+| same, draft 4 | 15.51 | 3.83 |
+| same, draft 2 | 15.40 | 3.53 |
+| Red Magic awake, no MTP | **16.90** | 3.23 |
+
+MTP acceptance: draft 2 = 83 %, 3 = 71 %, 4 = 65 % (mean 2.65 / 3.10 / 3.53 tokens per step). Kept: draft 3.
+Overall **+70 % prompt, +57 % generation** with the same weights.
+
 ## 2027-01-02 — Qwen4 at 32K context, q8_0 KV, `--cache-ram 1024` (v0.21.0, config only)
 
 `ctx=32768`, `kv=q8_0` (was 16384 / f16). KV 340 MB vs 320 MB, so the same plan: NAS 0-2 + output,

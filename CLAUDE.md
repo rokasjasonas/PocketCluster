@@ -184,7 +184,7 @@ phones are workers — see `host/README.md`.
   Plain FA stays on. Enabling K/V rows would only save attention compute past ~2K cells, and it needs
   an RPC patch on BOTH sides (host = official x64 build), so it is not done. Never `-nkvo`: KV and
   attention on the host would add those round trips. Run Qwen4 with ctx 32768, kv q8_0,
-  `extraArgs=-ub 128 --cache-ram 1024` (since 2027-01-02; was 16384/f16. The 2026-12-30 32K/q8_0 S22+
+  `extraArgs=-ub 128 --cache-ram 1024 --spec-type draft-mtp` (since 2027-01-02; was 16384/f16. The 2026-12-30 32K/q8_0 S22+
   kill at warmup was before the app caps and `-ub 128`; it loads fine now).
 - The engram is read per token from the mmapped file on the host. Cold on ZFS/HDD that is random disk
   reads: 5.55 / 1.71 tok/s. After one sequential read of the table (`Warm`, `warmLookup=true`, runs
@@ -222,7 +222,16 @@ phones are workers — see `host/README.md`.
   devices first". Measured 2026-12-31 (Qwen4): Red Magic 8.4 ms/layer (clock-capped), S22+ 7.6, Pixel 6.5.
   The fast phones are at their RAM caps already, so the Red Magic gets 23 layers because only it has RAM;
   a speed-aware planner would move ~1 layer (into the S22's ~0.5 GB headroom) ≈ <1 %. Worth building only
-  for a fast phone with spare RAM. Uncapping the Red Magic's A78s is the real lever.
+  for a fast phone with spare RAM. Uncapping the Red Magic's A78s is the real lever — done 2027-01-02, see below.
+- Red Magic 6S Pro: the A78 cap (1209 of 2419 MHz) is the SCREEN, not the thermal profile: screen off →
+  capped, screen on → full. Host `liftClockCaps()` (30 s recheck) keeps a phone's app on screen at minimum
+  brightness when a cap is seen twice with the screen off and lifting it works (else undone, not retried).
+  A cap with the screen on is thermal (S22: one A710 briefly) and ignored. 9.10 / 2.51 → 16.9 / 3.23.
+  Qualcomm Performance Mode (`com.qualcomm.qti.performancemode`) was also tapped once; not known if needed.
+- MTP speculative decoding: Qwen4 carries a NextN block (blk.40, on the last phone); this llama.cpp has
+  `--spec-type draft-mtp` (qwen4exp graph_mtp). Draft length (`--spec-draft-n-max`, server-wide, the
+  per-request field is ignored): 2 → 3.53, 3 (default) → 3.94, 4 → 3.83 gen tok/s. Prompt −8 % (the draft
+  context reads it too), gen +22 %. Acceptance ~71 %, 3.1 tokens per step. Same output (verified).
 - Qwen4 KV at 16K: f16 320 MB, q8_0 170 MB (32K q8_0 340 MB). f16 was chosen on 2026-12-30 because the
   start with q8_0 failed with "quantized V cache requires flash_attn". On 2027-01-02 32K q8_0 loaded with
   no such error (plain FA stays on; only the fused K/V-rows op is off) at the same speed: 8.85 / 2.46.

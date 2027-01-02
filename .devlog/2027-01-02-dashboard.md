@@ -218,3 +218,11 @@ S22+) → speed.py **15.47 / 3.94**. Prompt +80 %, gen +30 % on top of MTP. It h
 `scaling_max_freq` < 90 % of `cpuinfo_max_freq` (the dashboard's existing `Freq.capped`) get
 `keepAppOnScreen`; if the cap lifts, they stay kept awake, otherwise the screen setting is undone and
 the phone isn't tried again. `CpuProbe.capped()` + test (49 host tests).
+
+**Draft length + a false positive.** With the Red Magic awake: draft 2 → 15.40 / 3.53 (acceptance 83 %,
+2.65/step), 3 → 15.47 / 3.94 (71 %, 3.10), 4 → 15.51 / 3.83 (65 %, 3.53). Without MTP: **16.90 / 3.23**, so
+MTP = gen +22 %, prompt −8 %. Kept draft 3.
+The first version of `liftClockCaps` also fired on the S22: `CPUs [5] were clock-capped with the screen
+off — keeping the app on screen` (one A710, under load, thermal) and then kept its screen on for
+nothing. Now a cap must be seen with the screen OFF (`dumpsys power` mWakefulness) on two checks
+30 s apart. Rerun: only the Red Magic, 21 s after READY.
